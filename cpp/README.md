@@ -52,6 +52,7 @@ switches and dashboard don't match.
     ./build.sh test     # planner tests on this computer
     ./build.sh flash    # build and flash. Turn motor power off first
     python3 tests/hardware_test.py   # dry run. Turn motor power off first
+    python3 tests/compare_packing.py # normal and A2: CPU and Stop delay. Same rules
 
 ## Step-rate benchmark
 
@@ -97,6 +98,12 @@ in `benchmarks/RESULTS_ABC.md`.
 `batch_us` can be 500 to 100000. Batches over 20000 are for experiments: speed
 changes are coarse, moves can end abruptly, and `stop` responds slowly.
 
+**A2 packing** (`set a2 1`, off by default) keeps every step within `limit_us` of its
+ideal time (1 to 25, 10 by default), or half a step gap if that's smaller. It ignores
+`batch_us`, and packets can last up to 10 ms. **Stop takes about 80 ms to start braking,
+against about 30 ms normally.** A2 hasn't been tested on a motor yet. Results are in
+`benchmarks/RESULTS_A2_MOTOR.md`.
+
 ### Dashboard
 
     python3 dashboard.py               # --scale 1.5 makes it bigger
@@ -133,7 +140,7 @@ the queue is. The Pico always reserves 1,024 bytes for the queue (128 batches of
 | `bench PERIOD STEPS` | Speed test, one step every PERIOD clock cycles. Needs `dry on` |
 | `stop` | Ramp down to a stop, once the queued packets have run |
 | `abort` | Stop pulses now. Position becomes uncertain; the driver stays on |
-| `set NAME VALUE` | `speed`, `accel`, `start`, `batch_us`, `queue_us`. Applies to the next move |
+| `set NAME VALUE` | `speed`, `accel`, `start`, `batch_us`, `queue_us`, `a2`, `limit_us`. Applies to the next move |
 | `params`, `status`, `zero`, `help` | Show settings or state, zero the position, list commands |
 | `dry on` / `dry off` | Send pulses with the driver kept off |
 | `bootsel` | Turn the driver off and reboot for flashing |

@@ -65,6 +65,11 @@ Full tables are in `cpp/benchmarks/RESULTS_A2.md`.
    benchmark firmware gives DMA a higher priority, but other things changed too.
 9. Pico timing and edge counts share one clock, so they can't show clock error. Pulse shape
    has never been measured, and there's no logic analyzer or scope yet.
+10. **Size the half-gap limit from the last step's ideal time, not its scheduled time.** A
+    late step otherwise makes the next limit too tight. This caused needless catch-up at
+    150k/s in the motor firmware, but it made almost no difference in the benchmark.
+11. Long packets delay Stop, because several are always queued. With A2's 10 ms packets, a
+    shorter `queue_us` didn't help.
 
 ## Klipper
 

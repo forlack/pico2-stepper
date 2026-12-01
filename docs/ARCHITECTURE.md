@@ -6,11 +6,17 @@
 
 - `planner.cpp`: ramps for one move at a time. Each packet (batch) has a step count and
   one period, and aims for `batch_us` (2 ms by default, 0.5-100 ms allowed).
+- `merged_packer.cpp`: **A2, off by default** (`set a2 1`). It plans one move at a time
+  and keeps each step within `limit_us` or half a step gap, whichever is smaller. Packets
+  can cross from a ramp into constant speed and last up to 10 ms. `batch_us` isn't used.
+  Stop replans the ramp-down from the last packed step. It's a copy of the benchmark's
+  A2 with a few changes, listed in `RESULTS_A2_MOTOR.md`.
 - `pio_batch_stepper.cpp`: an absolute-schedule 1 ms SDK timer refills the ring. DMA is
   started from an interrupt, and both have the same priority. A second PIO state machine
   counts edges on the real STEP pin.
 - `stepper.pio`: `step_batch` makes the pulses, waiting **after** each step. Period =
-  H + L + 5 cycles, plus 3 cycles per packet. `step_fast` is for benchmarks only.
+  H + L + 5 cycles, plus 3 cycles per packet. A2 uses `step_before`, which has the same
+  timing but waits **before** each step. Each move picks its program. `step_fast` is for benchmarks only.
 - Pulses are 3 us high and at least 3 us low. Speed is limited to 150,000 microsteps/s.
 - DIR changes only while PIO is idle. Moves don't join: each one ramps down at its end.
 - `main.cpp`: text commands in, one JSON object per line out. Speeds are in microsteps/s.
