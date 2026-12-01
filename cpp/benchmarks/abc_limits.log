@@ -1,0 +1,204 @@
+Idle loop: [999521, 999514, 999515, 999513, 999510] us
+   A  80 steps/move,     2,000 steps/s =        25 moves/s, load     0.5%, late 0.00 us, min buffer  19.29 ms, jitter p99.9 0.004 us  PASS
+   A  80 steps/move,    10,000 steps/s =       125 moves/s, load     0.8%, late 0.00 us, min buffer  19.10 ms, jitter p99.9 0.004 us  PASS
+   A  80 steps/move,    20,000 steps/s =       250 moves/s, load     1.2%, late 0.00 us, min buffer  19.07 ms, jitter p99.9 0.004 us  PASS
+   A  80 steps/move,    40,000 steps/s =       500 moves/s, load     2.2%, late 0.00 us, min buffer  19.10 ms, jitter p99.9 0.004 us  PASS
+   A  80 steps/move,    60,000 steps/s =       750 moves/s, load     4.0%, late 0.00 us, min buffer  19.14 ms, jitter p99.9 0.004 us  PASS
+   A  80 steps/move,    80,000 steps/s =     1,000 moves/s, load     4.1%, late 0.00 us, min buffer  19.11 ms, jitter p99.9 0.006 us  PASS
+   A  80 steps/move,   100,000 steps/s =     1,250 moves/s, load     5.8%, late 0.00 us, min buffer  19.08 ms, jitter p99.9 0.004 us  PASS
+   A  80 steps/move,   125,000 steps/s =     1,562 moves/s, load     6.9%, late 0.00 us, min buffer  19.03 ms, jitter p99.9 0.004 us  PASS
+   A  80 steps/move,   150,000 steps/s =     1,875 moves/s, load     8.8%, late 0.00 us, min buffer  19.00 ms, jitter p99.9 0.004 us  PASS
+   A  80 steps/move,   150,000 steps/s =     1,875 moves/s, load     8.8%, late 0.00 us, min buffer  19.00 ms, jitter p99.9 0.004 us  PASS
+   A  80 steps/move,   150,000 steps/s =     1,875 moves/s, load     8.8%, late 0.00 us, min buffer  19.00 ms, jitter p99.9 0.004 us  PASS
+   A  80 steps/move,   150,000 steps/s =     1,875 moves/s, load     8.8%, late 0.00 us, min buffer  19.00 ms, jitter p99.9 0.004 us  PASS
+--> A, 80 steps/move: 150,000 steps/s, 1,875 moves/s (top of test)
+   B  80 steps/move,     2,000 steps/s =        25 moves/s, load     0.7%, late 0.36 us, min buffer  19.79 ms, jitter p99.9 0.029 us  PASS
+   B  80 steps/move,    10,000 steps/s =       125 moves/s, load     1.9%, late 0.60 us, min buffer  19.19 ms, jitter p99.9 0.040 us  PASS
+   B  80 steps/move,    20,000 steps/s =       250 moves/s, load     3.4%, late 2.26 us, min buffer  19.24 ms, jitter p99.9 0.027 us  PASS
+   B  80 steps/move,    40,000 steps/s =       500 moves/s, load     6.6%, late 2.50 us, min buffer  19.25 ms, jitter p99.9 1.040 us  PASS
+   B  80 steps/move,    60,000 steps/s =       750 moves/s, load    10.8%, late 2.60 us, min buffer  19.14 ms, jitter p99.9 1.027 us  PASS
+   B  80 steps/move,    80,000 steps/s =     1,000 moves/s, load    13.0%, late 2.49 us, min buffer  19.15 ms, jitter p99.9 0.933 us  PASS
+   B  80 steps/move,   100,000 steps/s =     1,250 moves/s, load    16.9%, late 2.27 us, min buffer  19.08 ms, jitter p99.9 0.920 us  PASS
+   B  80 steps/move,   125,000 steps/s =     1,562 moves/s, load    21.5%, late 2.29 us, min buffer  19.03 ms, jitter p99.9 0.867 us  PASS
+   B  80 steps/move,   150,000 steps/s =     1,875 moves/s, load    25.6%, late 2.37 us, min buffer  19.07 ms, jitter p99.9 0.840 us  PASS
+   B  80 steps/move,   150,000 steps/s =     1,875 moves/s, load    25.6%, late 2.62 us, min buffer  19.07 ms, jitter p99.9 0.813 us  PASS
+   B  80 steps/move,   150,000 steps/s =     1,875 moves/s, load    25.6%, late 2.69 us, min buffer  19.07 ms, jitter p99.9 0.880 us  PASS
+   B  80 steps/move,   150,000 steps/s =     1,875 moves/s, load    25.6%, late 2.46 us, min buffer  19.00 ms, jitter p99.9 0.893 us  PASS
+--> B, 80 steps/move: 150,000 steps/s, 1,875 moves/s (top of test)
+   C  80 steps/move,     2,000 steps/s =        25 moves/s, load     0.6%, late 0.00 us, min buffer  19.79 ms, jitter p99.9 0.003 us  PASS
+   C  80 steps/move,    10,000 steps/s =       125 moves/s, load     1.1%, late 0.00 us, min buffer  19.19 ms, jitter p99.9 0.003 us  PASS
+   C  80 steps/move,    20,000 steps/s =       250 moves/s, load     1.8%, late 0.00 us, min buffer  19.25 ms, jitter p99.9 0.003 us  PASS
+   C  80 steps/move,    40,000 steps/s =       500 moves/s, load     3.4%, late 0.00 us, min buffer  19.25 ms, jitter p99.9 0.003 us  PASS
+   C  80 steps/move,    60,000 steps/s =       750 moves/s, load     5.9%, late 0.00 us, min buffer  19.14 ms, jitter p99.9 0.003 us  PASS
+   C  80 steps/move,    80,000 steps/s =     1,000 moves/s, load     6.3%, late 0.00 us, min buffer  19.16 ms, jitter p99.9 0.007 us  PASS
+   C  80 steps/move,   100,000 steps/s =     1,250 moves/s, load     8.7%, late 0.00 us, min buffer  19.08 ms, jitter p99.9 0.003 us  PASS
+   C  80 steps/move,   125,000 steps/s =     1,562 moves/s, load    10.5%, late 0.00 us, min buffer  19.03 ms, jitter p99.9 0.003 us  PASS
+   C  80 steps/move,   150,000 steps/s =     1,875 moves/s, load    13.3%, late 0.00 us, min buffer  19.00 ms, jitter p99.9 0.003 us  PASS
+   C  80 steps/move,   150,000 steps/s =     1,875 moves/s, load    13.3%, late 0.00 us, min buffer  19.01 ms, jitter p99.9 0.003 us  PASS
+   C  80 steps/move,   150,000 steps/s =     1,875 moves/s, load    13.3%, late 0.00 us, min buffer  19.00 ms, jitter p99.9 0.003 us  PASS
+   C  80 steps/move,   150,000 steps/s =     1,875 moves/s, load    13.3%, late 0.00 us, min buffer  19.00 ms, jitter p99.9 0.003 us  PASS
+--> C, 80 steps/move: 150,000 steps/s, 1,875 moves/s (top of test)
+Saved cpp/benchmarks/abc_limits.csv
+   A  40 steps/move,     2,000 steps/s =        50 moves/s, load     0.6%, late 0.00 us, min buffer  19.79 ms, jitter p99.9 0.004 us  PASS
+   A  40 steps/move,    10,000 steps/s =       250 moves/s, load     1.3%, late 0.00 us, min buffer  19.10 ms, jitter p99.9 0.004 us  PASS
+   A  40 steps/move,    20,000 steps/s =       500 moves/s, load     2.3%, late 0.00 us, min buffer  19.07 ms, jitter p99.9 0.004 us  PASS
+   A  40 steps/move,    40,000 steps/s =     1,000 moves/s, load     4.1%, late 0.00 us, min buffer  19.10 ms, jitter p99.9 0.004 us  PASS
+   A  40 steps/move,    60,000 steps/s =     1,500 moves/s, load     6.7%, late 0.00 us, min buffer  19.14 ms, jitter p99.9 0.004 us  PASS
+   A  40 steps/move,    80,000 steps/s =     2,000 moves/s, load     8.5%, late 0.00 us, min buffer  19.11 ms, jitter p99.9 0.006 us  PASS
+   A  40 steps/move,   100,000 steps/s =     2,500 moves/s, load    11.2%, late 0.00 us, min buffer  19.08 ms, jitter p99.9 0.004 us  PASS
+   A  40 steps/move,   125,000 steps/s =     3,125 moves/s, load    14.2%, late 0.00 us, min buffer  19.06 ms, jitter p99.9 0.004 us  PASS
+   A  40 steps/move,   150,000 steps/s =     3,750 moves/s, load    17.1%, late 0.00 us, min buffer  18.99 ms, jitter p99.9 0.004 us  PASS
+   A  40 steps/move,   150,000 steps/s =     3,750 moves/s, load    17.1%, late 0.00 us, min buffer  18.99 ms, jitter p99.9 0.004 us  PASS
+   A  40 steps/move,   150,000 steps/s =     3,750 moves/s, load    17.1%, late 0.00 us, min buffer  18.99 ms, jitter p99.9 0.004 us  PASS
+   A  40 steps/move,   150,000 steps/s =     3,750 moves/s, load    17.1%, late 0.00 us, min buffer  19.00 ms, jitter p99.9 0.004 us  PASS
+--> A, 40 steps/move: 150,000 steps/s, 3,750 moves/s (top of test)
+   B  40 steps/move,     2,000 steps/s =        50 moves/s, load     0.7%, late 0.36 us, min buffer  19.79 ms, jitter p99.9 0.022 us  PASS
+   B  40 steps/move,    10,000 steps/s =       250 moves/s, load     2.5%, late 1.38 us, min buffer  19.19 ms, jitter p99.9 0.040 us  PASS
+   B  40 steps/move,    20,000 steps/s =       500 moves/s, load     4.7%, late 1.07 us, min buffer  19.25 ms, jitter p99.9 0.120 us  PASS
+   B  40 steps/move,    40,000 steps/s =     1,000 moves/s, load     9.0%, late 2.43 us, min buffer  19.24 ms, jitter p99.9 0.880 us  PASS
+   B  40 steps/move,    60,000 steps/s =     1,500 moves/s, load    14.3%, late 2.71 us, min buffer  19.15 ms, jitter p99.9 0.933 us  PASS
+   B  40 steps/move,    80,000 steps/s =     2,000 moves/s, load    19.3%, late 2.73 us, min buffer  19.15 ms, jitter p99.9 0.867 us  PASS
+   B  40 steps/move,   100,000 steps/s =     2,500 moves/s, load    24.3%, late 2.26 us, min buffer  19.08 ms, jitter p99.9 1.013 us  PASS
+   B  40 steps/move,   125,000 steps/s =     3,125 moves/s, load    29.7%, late 2.57 us, min buffer  19.03 ms, jitter p99.9 0.893 us  PASS
+   B  40 steps/move,   150,000 steps/s =     3,750 moves/s, load    36.1%, late 2.24 us, min buffer  19.07 ms, jitter p99.9 0.853 us  PASS
+   B  40 steps/move,   150,000 steps/s =     3,750 moves/s, load    36.1%, late 2.27 us, min buffer  19.06 ms, jitter p99.9 0.827 us  PASS
+   B  40 steps/move,   150,000 steps/s =     3,750 moves/s, load    36.1%, late 2.41 us, min buffer  19.06 ms, jitter p99.9 0.973 us  PASS
+   B  40 steps/move,   150,000 steps/s =     3,750 moves/s, load    36.1%, late 2.27 us, min buffer  19.00 ms, jitter p99.9 0.933 us  PASS
+--> B, 40 steps/move: 150,000 steps/s, 3,750 moves/s (top of test)
+   C  40 steps/move,     2,000 steps/s =        50 moves/s, load     0.7%, late 0.00 us, min buffer  19.79 ms, jitter p99.9 0.003 us  PASS
+   C  40 steps/move,    10,000 steps/s =       250 moves/s, load     1.6%, late 0.00 us, min buffer  19.18 ms, jitter p99.9 0.003 us  PASS
+   C  40 steps/move,    20,000 steps/s =       500 moves/s, load     3.1%, late 0.00 us, min buffer  19.25 ms, jitter p99.9 0.003 us  PASS
+   C  40 steps/move,    40,000 steps/s =     1,000 moves/s, load     5.8%, late 0.00 us, min buffer  19.25 ms, jitter p99.9 0.003 us  PASS
+   C  40 steps/move,    60,000 steps/s =     1,500 moves/s, load     9.4%, late 0.00 us, min buffer  19.14 ms, jitter p99.9 0.003 us  PASS
+   C  40 steps/move,    80,000 steps/s =     2,000 moves/s, load    11.9%, late 0.00 us, min buffer  19.15 ms, jitter p99.9 0.007 us  PASS
+   C  40 steps/move,   100,000 steps/s =     2,500 moves/s, load    15.5%, late 0.00 us, min buffer  19.07 ms, jitter p99.9 0.003 us  PASS
+   C  40 steps/move,   125,000 steps/s =     3,125 moves/s, load    19.7%, late 0.00 us, min buffer  19.03 ms, jitter p99.9 0.003 us  PASS
+   C  40 steps/move,   150,000 steps/s =     3,750 moves/s, load    23.6%, late 0.00 us, min buffer  18.99 ms, jitter p99.9 0.003 us  PASS
+   C  40 steps/move,   150,000 steps/s =     3,750 moves/s, load    23.6%, late 0.00 us, min buffer  19.00 ms, jitter p99.9 0.003 us  PASS
+   C  40 steps/move,   150,000 steps/s =     3,750 moves/s, load    23.6%, late 0.00 us, min buffer  19.00 ms, jitter p99.9 0.003 us  PASS
+   C  40 steps/move,   150,000 steps/s =     3,750 moves/s, load    23.6%, late 0.00 us, min buffer  19.00 ms, jitter p99.9 0.003 us  PASS
+--> C, 40 steps/move: 150,000 steps/s, 3,750 moves/s (top of test)
+Saved cpp/benchmarks/abc_limits.csv
+   A  16 steps/move,     2,000 steps/s =       125 moves/s, load     0.9%, late 0.00 us, min buffer  19.79 ms, jitter p99.9 0.004 us  PASS
+   A  16 steps/move,    10,000 steps/s =       625 moves/s, load     3.5%, late 0.00 us, min buffer  19.06 ms, jitter p99.9 0.004 us  PASS
+   A  16 steps/move,    20,000 steps/s =     1,250 moves/s, load     5.9%, late 0.00 us, min buffer  19.06 ms, jitter p99.9 0.004 us  PASS
+   A  16 steps/move,    40,000 steps/s =     2,500 moves/s, load    11.2%, late 0.00 us, min buffer  19.17 ms, jitter p99.9 0.004 us  PASS
+   A  16 steps/move,    60,000 steps/s =     3,750 moves/s, load    16.4%, late 0.00 us, min buffer  19.08 ms, jitter p99.9 0.004 us  PASS
+   A  16 steps/move,    80,000 steps/s =     5,000 moves/s, load    22.2%, late 0.00 us, min buffer  19.18 ms, jitter p99.9 0.006 us  PASS
+   A  16 steps/move,   100,000 steps/s =     6,250 moves/s, load    27.9%, late 0.00 us, min buffer  19.05 ms, jitter p99.9 0.004 us  PASS
+   A  16 steps/move,   125,000 steps/s =     7,812 moves/s, load    34.5%, late 0.00 us, min buffer  19.00 ms, jitter p99.9 0.004 us  PASS
+   A  16 steps/move,   150,000 steps/s =     9,375 moves/s, load    41.5%, late 0.00 us, min buffer  19.00 ms, jitter p99.9 0.004 us  PASS
+   A  16 steps/move,   150,000 steps/s =     9,375 moves/s, load    41.5%, late 0.00 us, min buffer  19.00 ms, jitter p99.9 0.004 us  PASS
+   A  16 steps/move,   150,000 steps/s =     9,375 moves/s, load    41.5%, late 0.00 us, min buffer  19.00 ms, jitter p99.9 0.004 us  PASS
+   A  16 steps/move,   150,000 steps/s =     9,375 moves/s, load    41.5%, late 0.00 us, min buffer  19.00 ms, jitter p99.9 0.004 us  PASS
+--> A, 16 steps/move: 150,000 steps/s, 9,375 moves/s (top of test)
+   B  16 steps/move,     2,000 steps/s =       125 moves/s, load     1.1%, late 0.36 us, min buffer  19.79 ms, jitter p99.9 0.029 us  PASS
+   B  16 steps/move,    10,000 steps/s =       625 moves/s, load     5.2%, late 1.13 us, min buffer  19.06 ms, jitter p99.9 0.280 us  PASS
+   B  16 steps/move,    20,000 steps/s =     1,250 moves/s, load     9.2%, late 1.55 us, min buffer  19.06 ms, jitter p99.9 0.600 us  PASS
+   B  16 steps/move,    40,000 steps/s =     2,500 moves/s, load    18.5%, late 2.22 us, min buffer  19.17 ms, jitter p99.9 0.707 us  PASS
+   B  16 steps/move,    60,000 steps/s =     3,750 moves/s, load    26.9%, late 2.23 us, min buffer  19.01 ms, jitter p99.9 0.853 us  PASS
+   B  16 steps/move,    80,000 steps/s =     5,000 moves/s, load    35.6%, late 2.25 us, min buffer  19.18 ms, jitter p99.9 0.987 us  PASS
+   B  16 steps/move,   100,000 steps/s =     6,250 moves/s, load    44.7%, late 2.26 us, min buffer  19.08 ms, jitter p99.9 0.880 us  PASS
+   B  16 steps/move,   125,000 steps/s =     7,812 moves/s, load    55.5%, late 2.25 us, min buffer  19.13 ms, jitter p99.9 0.907 us  PASS
+   B  16 steps/move,   150,000 steps/s =     9,375 moves/s, load    67.0%, late 2.22 us, min buffer  19.00 ms, jitter p99.9 0.733 us  PASS
+   B  16 steps/move,   150,000 steps/s =     9,375 moves/s, load    66.9%, late 2.27 us, min buffer  19.01 ms, jitter p99.9 0.733 us  PASS
+   B  16 steps/move,   150,000 steps/s =     9,375 moves/s, load    67.0%, late 2.25 us, min buffer  19.00 ms, jitter p99.9 0.733 us  PASS
+   B  16 steps/move,   150,000 steps/s =     9,375 moves/s, load    66.9%, late 2.27 us, min buffer  19.00 ms, jitter p99.9 0.760 us  PASS
+--> B, 16 steps/move: 150,000 steps/s, 9,375 moves/s (top of test)
+   C  16 steps/move,     2,000 steps/s =       125 moves/s, load     1.1%, late 0.00 us, min buffer  19.79 ms, jitter p99.9 0.003 us  PASS
+   C  16 steps/move,    10,000 steps/s =       625 moves/s, load     4.5%, late 0.00 us, min buffer  19.07 ms, jitter p99.9 0.003 us  PASS
+   C  16 steps/move,    20,000 steps/s =     1,250 moves/s, load     7.6%, late 0.00 us, min buffer  19.06 ms, jitter p99.9 0.003 us  PASS
+   C  16 steps/move,    40,000 steps/s =     2,500 moves/s, load    14.6%, late 0.00 us, min buffer  19.17 ms, jitter p99.9 0.003 us  PASS
+   C  16 steps/move,    60,000 steps/s =     3,750 moves/s, load    21.6%, late 0.00 us, min buffer  19.02 ms, jitter p99.9 0.003 us  PASS
+   C  16 steps/move,    80,000 steps/s =     5,000 moves/s, load    29.0%, late 0.00 us, min buffer  19.18 ms, jitter p99.9 0.007 us  PASS
+   C  16 steps/move,   100,000 steps/s =     6,250 moves/s, load    36.9%, late 0.00 us, min buffer  19.01 ms, jitter p99.9 0.003 us  PASS
+   C  16 steps/move,   125,000 steps/s =     7,812 moves/s, load    45.8%, late 0.00 us, min buffer  19.00 ms, jitter p99.9 0.003 us  PASS
+   C  16 steps/move,   150,000 steps/s =     9,375 moves/s, load    54.8%, late 0.00 us, min buffer  19.05 ms, jitter p99.9 0.003 us  PASS
+   C  16 steps/move,   150,000 steps/s =     9,375 moves/s, load    54.8%, late 0.00 us, min buffer  19.05 ms, jitter p99.9 0.003 us  PASS
+   C  16 steps/move,   150,000 steps/s =     9,375 moves/s, load    54.8%, late 0.00 us, min buffer  19.02 ms, jitter p99.9 0.003 us  PASS
+   C  16 steps/move,   150,000 steps/s =     9,375 moves/s, load    54.8%, late 0.00 us, min buffer  19.05 ms, jitter p99.9 0.003 us  PASS
+--> C, 16 steps/move: 150,000 steps/s, 9,375 moves/s (top of test)
+Saved cpp/benchmarks/abc_limits.csv
+   A   8 steps/move,     2,000 steps/s =       250 moves/s, load     1.3%, late 0.00 us, min buffer  19.79 ms, jitter p99.9 0.005 us  PASS
+   A   8 steps/move,    10,000 steps/s =     1,250 moves/s, load     5.8%, late 0.00 us, min buffer  19.10 ms, jitter p99.9 0.005 us  PASS
+   A   8 steps/move,    20,000 steps/s =     2,500 moves/s, load    11.2%, late 0.00 us, min buffer  19.06 ms, jitter p99.9 0.005 us  PASS
+   A   8 steps/move,    40,000 steps/s =     5,000 moves/s, load    22.2%, late 0.00 us, min buffer  19.17 ms, jitter p99.9 0.005 us  PASS
+   A   8 steps/move,    60,000 steps/s =     7,500 moves/s, load    32.9%, late 0.00 us, min buffer  19.01 ms, jitter p99.9 0.005 us  PASS
+   A   8 steps/move,    80,000 steps/s =    10,000 moves/s, load    44.1%, late 0.00 us, min buffer  19.07 ms, jitter p99.9 0.005 us  PASS
+   A   8 steps/move,   100,000 steps/s =    12,500 moves/s, load    54.9%, late 0.00 us, min buffer  19.00 ms, jitter p99.9 0.005 us  PASS
+   A   8 steps/move,   125,000 steps/s =    15,625 moves/s, load    68.9%, late 0.00 us, min buffer  19.00 ms, jitter p99.9 0.005 us  PASS
+   A   8 steps/move,   150,000 steps/s =    18,750 moves/s, load    82.6%, late 0.00 us, min buffer  19.00 ms, jitter p99.9 0.005 us  PASS
+   A   8 steps/move,   150,000 steps/s =    18,750 moves/s, load    82.7%, late 0.00 us, min buffer  19.00 ms, jitter p99.9 0.005 us  PASS
+   A   8 steps/move,   150,000 steps/s =    18,750 moves/s, load    82.7%, late 0.00 us, min buffer  18.99 ms, jitter p99.9 0.005 us  PASS
+   A   8 steps/move,   150,000 steps/s =    18,750 moves/s, load    82.6%, late 0.00 us, min buffer  18.99 ms, jitter p99.9 0.005 us  PASS
+--> A, 8 steps/move: 150,000 steps/s, 18,750 moves/s (top of test)
+   B   8 steps/move,     2,000 steps/s =       250 moves/s, load     1.7%, late 0.36 us, min buffer  19.79 ms, jitter p99.9 0.022 us  PASS
+   B   8 steps/move,    10,000 steps/s =     1,250 moves/s, load     8.1%, late 1.79 us, min buffer  19.19 ms, jitter p99.9 0.600 us  PASS
+   B   8 steps/move,    20,000 steps/s =     2,500 moves/s, load    15.9%, late 1.79 us, min buffer  19.06 ms, jitter p99.9 0.667 us  PASS
+   B   8 steps/move,    40,000 steps/s =     5,000 moves/s, load    32.2%, late 2.25 us, min buffer  19.17 ms, jitter p99.9 0.800 us  PASS
+   B   8 steps/move,    60,000 steps/s =     7,500 moves/s, load    48.0%, late 2.25 us, min buffer  19.15 ms, jitter p99.9 0.747 us  PASS
+   B   8 steps/move,    80,000 steps/s =    10,000 moves/s, load    63.2%, late 2.27 us, min buffer  19.08 ms, jitter p99.9 0.773 us  PASS
+   B   8 steps/move,   100,000 steps/s =    12,500 moves/s, load    79.3%, late 2.22 us, min buffer  19.00 ms, jitter p99.9 0.707 us  PASS
+   B   8 steps/move,   125,000 steps/s =    15,625 moves/s, load invalid%, late 1.89 us, min buffer  19.05 ms, jitter p99.9 0.680 us  PASS
+   B   8 steps/move,   150,000 steps/s =    18,750 moves/s, load invalid%, late 1.83 us, min buffer  19.48 ms, jitter p99.9 0.680 us  FAIL underrun
+   B   8 steps/move,   137,500 steps/s =    17,188 moves/s, load invalid%, late 1.36 us, min buffer  19.29 ms, jitter p99.9 0.653 us  FAIL underrun
+   B   8 steps/move,   131,250 steps/s =    16,406 moves/s, load invalid%, late 1.75 us, min buffer  19.03 ms, jitter p99.9 0.613 us  FAIL underrun
+   B   8 steps/move,   128,125 steps/s =    16,016 moves/s, load invalid%, late 1.87 us, min buffer  19.05 ms, jitter p99.9 0.613 us  FAIL underrun
+   B   8 steps/move,   125,000 steps/s =    15,625 moves/s, load invalid%, late 1.90 us, min buffer  19.03 ms, jitter p99.9 0.680 us  PASS
+   B   8 steps/move,   125,000 steps/s =    15,625 moves/s, load invalid%, late 1.89 us, min buffer  19.01 ms, jitter p99.9 0.680 us  PASS
+   B   8 steps/move,   125,000 steps/s =    15,625 moves/s, load invalid%, late 1.89 us, min buffer  19.06 ms, jitter p99.9 0.640 us  PASS
+--> B, 8 steps/move: 125,000 steps/s, 15,625 moves/s
+   C   8 steps/move,     2,000 steps/s =       250 moves/s, load     1.6%, late 0.00 us, min buffer  19.79 ms, jitter p99.9 0.003 us  PASS
+   C   8 steps/move,    10,000 steps/s =     1,250 moves/s, load     7.3%, late 0.00 us, min buffer  19.18 ms, jitter p99.9 0.003 us  PASS
+   C   8 steps/move,    20,000 steps/s =     2,500 moves/s, load    14.4%, late 0.00 us, min buffer  19.06 ms, jitter p99.9 0.003 us  PASS
+   C   8 steps/move,    40,000 steps/s =     5,000 moves/s, load    28.3%, late 0.00 us, min buffer  19.17 ms, jitter p99.9 0.003 us  PASS
+   C   8 steps/move,    60,000 steps/s =     7,500 moves/s, load    42.9%, late 0.00 us, min buffer  19.01 ms, jitter p99.9 0.003 us  PASS
+   C   8 steps/move,    80,000 steps/s =    10,000 moves/s, load    57.1%, late 0.00 us, min buffer  19.08 ms, jitter p99.9 0.007 us  PASS
+   C   8 steps/move,   100,000 steps/s =    12,500 moves/s, load    71.6%, late 0.00 us, min buffer  19.00 ms, jitter p99.9 0.003 us  PASS
+   C   8 steps/move,   125,000 steps/s =    15,625 moves/s, load    89.6%, late 0.00 us, min buffer  19.00 ms, jitter p99.9 0.003 us  PASS
+   C   8 steps/move,   150,000 steps/s =    18,750 moves/s, load invalid%, late 0.00 us, min buffer  19.00 ms, jitter p99.9 0.003 us  FAIL underrun
+   C   8 steps/move,   137,500 steps/s =    17,188 moves/s, load invalid%, late 0.00 us, min buffer  19.00 ms, jitter p99.9 0.003 us  PASS
+   C   8 steps/move,   143,750 steps/s =    17,969 moves/s, load invalid%, late 0.00 us, min buffer  18.99 ms, jitter p99.9 0.003 us  FAIL underrun
+   C   8 steps/move,   140,625 steps/s =    17,578 moves/s, load invalid%, late 0.00 us, min buffer  18.99 ms, jitter p99.9 0.003 us  PASS
+   C   8 steps/move,   140,625 steps/s =    17,578 moves/s, load invalid%, late 0.00 us, min buffer  19.00 ms, jitter p99.9 0.003 us  PASS
+   C   8 steps/move,   140,625 steps/s =    17,578 moves/s, load invalid%, late 0.00 us, min buffer  18.99 ms, jitter p99.9 0.003 us  PASS
+   C   8 steps/move,   140,625 steps/s =    17,578 moves/s, load invalid%, late 0.00 us, min buffer  18.99 ms, jitter p99.9 0.003 us  PASS
+--> C, 8 steps/move: 140,625 steps/s, 17,578 moves/s
+Saved cpp/benchmarks/abc_limits.csv
+   A   1 steps/move,     2,000 steps/s =     2,000 moves/s, load     5.2%, late 0.00 us, min buffer  19.28 ms, jitter p99.9 0.003 us  PASS
+   A   1 steps/move,    10,000 steps/s =    10,000 moves/s, load    27.8%, late 0.00 us, min buffer  18.98 ms, jitter p99.9 0.003 us  PASS
+   A   1 steps/move,    20,000 steps/s =    20,000 moves/s, load    55.0%, late 0.00 us, min buffer  19.01 ms, jitter p99.9 0.003 us  PASS
+   A   1 steps/move,    40,000 steps/s =    40,000 moves/s, load invalid%, late 0.00 us, min buffer  19.00 ms, jitter p99.9 0.003 us  FAIL underrun
+   A   1 steps/move,    30,000 steps/s =    30,000 moves/s, load    82.4%, late 0.00 us, min buffer  18.98 ms, jitter p99.9 0.003 us  PASS
+   A   1 steps/move,    35,000 steps/s =    35,000 moves/s, load    96.2%, late 0.00 us, min buffer  18.99 ms, jitter p99.9 0.003 us  PASS
+   A   1 steps/move,    37,500 steps/s =    37,500 moves/s, load invalid%, late 0.00 us, min buffer  19.00 ms, jitter p99.9 0.003 us  FAIL underrun
+   A   1 steps/move,    36,250 steps/s =    36,250 moves/s, load invalid%, late 0.00 us, min buffer  18.99 ms, jitter p99.9 0.003 us  PASS
+   A   1 steps/move,    36,250 steps/s =    36,250 moves/s, load invalid%, late 0.00 us, min buffer  19.00 ms, jitter p99.9 0.003 us  PASS
+   A   1 steps/move,    36,250 steps/s =    36,250 moves/s, load invalid%, late 0.00 us, min buffer  18.99 ms, jitter p99.9 0.003 us  PASS
+   A   1 steps/move,    36,250 steps/s =    36,250 moves/s, load invalid%, late 0.00 us, min buffer  18.99 ms, jitter p99.9 0.003 us  PASS
+--> A, 1 steps/move: 36,250 steps/s, 36,250 moves/s
+   B   1 steps/move,     2,000 steps/s =     2,000 moves/s, load     5.9%, late 0.36 us, min buffer  19.29 ms, jitter p99.9 0.029 us  PASS
+   B   1 steps/move,    10,000 steps/s =    10,000 moves/s, load    31.5%, late 1.29 us, min buffer  19.09 ms, jitter p99.9 0.293 us  PASS
+   B   1 steps/move,    20,000 steps/s =    20,000 moves/s, load    61.9%, late 1.33 us, min buffer  19.06 ms, jitter p99.9 0.467 us  PASS
+   B   1 steps/move,    40,000 steps/s =    40,000 moves/s, load invalid%, late 1.52 us, min buffer  12.25 ms, jitter p99.9 0.640 us  FAIL underrun
+   B   1 steps/move,    30,000 steps/s =    30,000 moves/s, load    92.6%, late 1.76 us, min buffer  16.09 ms, jitter p99.9 0.667 us  PASS
+   B   1 steps/move,    35,000 steps/s =    35,000 moves/s, load invalid%, late 1.80 us, min buffer  13.99 ms, jitter p99.9 0.680 us  FAIL underrun
+   B   1 steps/move,    32,500 steps/s =    32,500 moves/s, load invalid%, late 1.81 us, min buffer  15.16 ms, jitter p99.9 0.667 us  PASS
+   B   1 steps/move,    33,750 steps/s =    33,750 moves/s, load invalid%, late 1.47 us, min buffer  14.52 ms, jitter p99.9 0.680 us  FAIL underrun
+   B   1 steps/move,    32,500 steps/s =    32,500 moves/s, load invalid%, late 1.83 us, min buffer  15.12 ms, jitter p99.9 0.667 us  PASS
+   B   1 steps/move,    32,500 steps/s =    32,500 moves/s, load invalid%, late 1.83 us, min buffer  15.09 ms, jitter p99.9 0.653 us  PASS
+   B   1 steps/move,    32,500 steps/s =    32,500 moves/s, load invalid%, late 1.74 us, min buffer  15.15 ms, jitter p99.9 0.653 us  PASS
+--> B, 1 steps/move: 32,500 steps/s, 32,500 moves/s
+   C   1 steps/move,     2,000 steps/s =     2,000 moves/s, load     5.9%, late 0.00 us, min buffer  19.29 ms, jitter p99.9 0.003 us  PASS
+   C   1 steps/move,    10,000 steps/s =    10,000 moves/s, load    31.1%, late 0.00 us, min buffer  18.98 ms, jitter p99.9 0.003 us  PASS
+   C   1 steps/move,    20,000 steps/s =    20,000 moves/s, load    61.0%, late 0.00 us, min buffer  19.01 ms, jitter p99.9 0.003 us  PASS
+   C   1 steps/move,    40,000 steps/s =    40,000 moves/s, load invalid%, late 0.00 us, min buffer  19.00 ms, jitter p99.9 0.003 us  FAIL underrun
+   C   1 steps/move,    30,000 steps/s =    30,000 moves/s, load    91.5%, late 0.00 us, min buffer  18.98 ms, jitter p99.9 0.003 us  PASS
+   C   1 steps/move,    35,000 steps/s =    35,000 moves/s, load invalid%, late 0.00 us, min buffer  18.99 ms, jitter p99.9 0.003 us  FAIL underrun
+   C   1 steps/move,    32,500 steps/s =    32,500 moves/s, load invalid%, late 0.00 us, min buffer  19.01 ms, jitter p99.9 0.003 us  PASS
+   C   1 steps/move,    33,750 steps/s =    33,750 moves/s, load invalid%, late 0.00 us, min buffer  19.01 ms, jitter p99.9 0.003 us  FAIL underrun
+   C   1 steps/move,    32,500 steps/s =    32,500 moves/s, load invalid%, late 0.00 us, min buffer  19.01 ms, jitter p99.9 0.003 us  PASS
+   C   1 steps/move,    32,500 steps/s =    32,500 moves/s, load invalid%, late 0.00 us, min buffer  19.00 ms, jitter p99.9 0.003 us  PASS
+   C   1 steps/move,    32,500 steps/s =    32,500 moves/s, load invalid%, late 0.00 us, min buffer  19.00 ms, jitter p99.9 0.003 us  PASS
+--> C, 1 steps/move: 32,500 steps/s, 32,500 moves/s
+Saved cpp/benchmarks/abc_limits.csv

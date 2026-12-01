@@ -1,0 +1,178 @@
+Idle loop: [999518, 999511, 999509, 999512, 999510] us
+G-code: plotter_output.gcode, first 4096 X/Y moves, median 0.051 mm, run at up to 100 mm/s
+
+1 mm lines, 200 mm/s (1 moves loaded, 479 run)
+mode tol  steps/s  moves/s  pkts/s  load %  isr % isr cyc/step  jitter p99.9/max packing max total p99.9 queue B min buf ms  result
+   A   2   15,567      195     291    1.24   0.01          0.5    0.006/   0.006       2.097       1.840     568      19.04  PASS
+   A   2   15,567      195     291    1.24   0.01          0.5    0.006/   0.006       2.097       1.840     568      19.04  PASS
+   A   2   15,567      195     291    1.24   0.01          0.5    0.006/   0.006       2.097       1.827     568      19.04  PASS
+       planning alone: 3,149 cycles/move look-ahead, 5,121 packing, 0.0 per step for delays = 1.07% CPU
+   B   2   15,567      195     211    3.03   0.94         90.4    0.600/   1.024       1.978       1.667     384      19.08  PASS
+   B   2   15,567      195     211    3.02   0.94         90.4    0.560/   1.498       1.978       1.667     384      19.08  PASS
+   B   2   15,567      195     211    3.03   0.94         90.4    0.667/   1.344       1.978       1.667     384      19.08  PASS
+       planning alone: 3,149 cycles/move look-ahead, 5,378 packing, 0.0 per step for delays = 1.11% CPU
+   C   2   15,567      195     211    1.71   0.01          1.0    0.007/   0.007       1.978       1.653    1728      19.08  PASS
+   C   2   15,567      195     211    1.71   0.01          1.0    0.007/   0.007       1.978       1.653    1728      19.08  PASS
+   C   2   15,567      195     211    1.71   0.01          1.0    0.007/   0.007       1.978       1.653    1728      19.08  PASS
+       planning alone: 3,150 cycles/move look-ahead, 5,366 packing, 15.32 per step for delays = 1.26% CPU
+   A  25   15,567      195     225    1.25   0.01          0.5    0.006/   0.006      25.223      22.080     168      19.05  PASS
+       planning alone: 3,149 cycles/move look-ahead, 3,841 packing, 0.0 per step for delays = 0.91% CPU
+   B  25   15,567      195     203    3.02   0.94         90.4    0.573/   0.758      22.910      13.987     288      19.01  PASS
+       planning alone: 3,149 cycles/move look-ahead, 5,090 packing, 0.0 per step for delays = 1.07% CPU
+   C  25   15,567      195     203    1.71   0.01          1.0    0.007/   0.007      22.910      13.987    1736      19.01  PASS
+       planning alone: 3,146 cycles/move look-ahead, 5,068 packing, 15.38 per step for delays = 1.23% CPU
+Saved cpp/benchmarks/abc_real.csv
+
+0.5 mm lines, 200 mm/s (1 moves loaded, 918 run)
+mode tol  steps/s  moves/s  pkts/s  load %  isr % isr cyc/step  jitter p99.9/max packing max total p99.9 queue B min buf ms  result
+   A   2   15,548      389     484    2.10   0.01          0.5    0.006/   0.006       2.097       1.787     568      19.04  PASS
+   A   2   15,548      389     484    2.10   0.01          0.5    0.006/   0.006       2.097       1.787     568      19.04  PASS
+   A   2   15,548      389     484    2.10   0.01          0.5    0.006/   0.006       2.097       1.787     568      19.04  PASS
+       planning alone: 3,187 cycles/move look-ahead, 4,136 packing, 0.0 per step for delays = 1.90% CPU
+   B   2   15,548      389     405    4.11   0.94         90.7    0.680/   1.623       1.978       1.187     480      19.04  PASS
+   B   2   15,548      389     405    4.12   0.94         90.7    0.667/   1.903       1.978       1.187     480      19.04  PASS
+   B   2   15,548      389     405    4.12   0.94         90.7    0.667/   0.916       1.978       1.173     480      19.04  PASS
+       planning alone: 3,189 cycles/move look-ahead, 5,087 packing, 0.0 per step for delays = 2.15% CPU
+   C   2   15,548      389     405    2.81   0.01          1.0    0.007/   0.007       1.978       1.200    1600      19.04  PASS
+   C   2   15,548      389     405    2.81   0.01          1.0    0.007/   0.007       1.978       1.200    1600      19.04  PASS
+   C   2   15,548      389     405    2.81   0.01          1.0    0.007/   0.007       1.978       1.200    1600      19.04  PASS
+       planning alone: 3,190 cycles/move look-ahead, 5,080 packing, 15.2 per step for delays = 2.30% CPU
+   A  25   15,548      389     417    2.10   0.01          0.5    0.006/   0.006      25.723      20.933     168      19.04  PASS
+       planning alone: 3,190 cycles/move look-ahead, 3,484 packing, 0.0 per step for delays = 1.73% CPU
+   B  25   15,548      389     398    4.11   0.94         90.7    0.653/   1.036      22.910      11.400     480      19.04  PASS
+       planning alone: 3,184 cycles/move look-ahead, 4,972 packing, 0.0 per step for delays = 2.11% CPU
+   C  25   15,548      389     398    2.81   0.01          1.0    0.007/   0.007      22.910      11.400    1608      19.04  PASS
+       planning alone: 3,186 cycles/move look-ahead, 4,964 packing, 15.3 per step for delays = 2.27% CPU
+Saved cpp/benchmarks/abc_real.csv
+
+0.2 mm lines, 200 mm/s (1 moves loaded, 2045 run)
+mode tol  steps/s  moves/s  pkts/s  load %  isr % isr cyc/step  jitter p99.9/max packing max total p99.9 queue B min buf ms  result
+   A   2   15,495      968   1,060    4.73   0.00          0.3    0.006/   0.006       2.115       1.773     608      19.04  PASS
+   A   2   15,495      968   1,060    4.73   0.00          0.3    0.006/   0.006       2.115       1.773     608      19.04  PASS
+   A   2   15,495      968   1,060    4.73   0.00          0.3    0.006/   0.006       2.115       1.773     608      19.04  PASS
+       planning alone: 3,206 cycles/move look-ahead, 3,542 packing, 0.0 per step for delays = 4.36% CPU
+   B   2   15,495      968     981    7.46   0.95         91.7    0.733/   0.898       1.978       0.773     896      19.00  PASS
+   B   2   15,495      968     981    7.46   0.95         91.7    0.720/   1.725       1.978       0.773     896      19.04  PASS
+   B   2   15,495      968     981    7.46   0.95         91.7    0.733/   1.232       1.978       0.773     896      19.00  PASS
+       planning alone: 3,204 cycles/move look-ahead, 4,917 packing, 0.0 per step for delays = 5.24% CPU
+   C   2   15,495      968     981    6.19   0.01          1.0    0.007/   0.007       1.978       0.720    1488      19.00  PASS
+   C   2   15,495      968     981    6.19   0.01          1.0    0.007/   0.007       1.978       0.720    1488      19.00  PASS
+   C   2   15,495      968     981    6.19   0.01          1.0    0.007/   0.007       1.978       0.720    1488      19.00  PASS
+       planning alone: 3,205 cycles/move look-ahead, 4,917 packing, 14.95 per step for delays = 5.40% CPU
+   A  25   15,495      968     991    4.73   0.00          0.3    0.006/   0.006      26.295      17.493     304      19.00  PASS
+       planning alone: 3,208 cycles/move look-ahead, 3,279 packing, 0.0 per step for delays = 4.19% CPU
+   B  25   15,495      968     978    7.45   0.95         91.7    0.720/   1.899      13.489       1.987     896      19.04  PASS
+       planning alone: 3,205 cycles/move look-ahead, 4,895 packing, 0.0 per step for delays = 5.23% CPU
+   C  25   15,495      968     978    6.19   0.01          1.0    0.007/   0.007      13.489       1.987    1480      19.00  PASS
+       planning alone: 3,207 cycles/move look-ahead, 4,890 packing, 15.16 per step for delays = 5.38% CPU
+Saved cpp/benchmarks/abc_real.csv
+
+0.1 mm lines, 200 mm/s (1 moves loaded, 3462 run)
+mode tol  steps/s  moves/s  pkts/s  load %  isr % isr cyc/step  jitter p99.9/max packing max total p99.9 queue B min buf ms  result
+   A   2   15,407    1,926   1,995    9.12   0.00          0.3    0.005/   0.005       2.122       1.720     568      19.04  PASS
+   A   2   15,407    1,926   1,995    9.12   0.00          0.3    0.005/   0.005       2.122       1.720     568      19.04  PASS
+   A   2   15,407    1,926   1,995    9.12   0.00          0.3    0.005/   0.005       2.122       1.720     568      19.04  PASS
+       planning alone: 3,220 cycles/move look-ahead, 3,310 packing, 0.0 per step for delays = 8.38% CPU
+   B   2   15,407    1,926   1,933   12.94   0.96         93.4    0.707/   1.100       1.978       0.733    1376      19.04  PASS
+   B   2   15,407    1,926   1,933   12.94   0.96         93.4    0.720/   1.274       1.978       0.747    1376      19.04  PASS
+   B   2   15,407    1,926   1,933   12.94   0.96         93.4    0.720/   1.440       1.978       0.747    1376      19.04  PASS
+       planning alone: 3,219 cycles/move look-ahead, 4,864 packing, 0.0 per step for delays = 10.38% CPU
+   C   2   15,407    1,926   1,933   11.74   0.01          1.0    0.006/   0.006       1.978       0.280    1504      19.04  PASS
+   C   2   15,407    1,926   1,933   11.73   0.01          1.0    0.006/   0.006       1.978       0.280    1504      19.04  PASS
+   C   2   15,407    1,926   1,933   11.74   0.01          1.0    0.006/   0.006       1.978       0.280    1504      19.04  PASS
+       planning alone: 3,220 cycles/move look-ahead, 4,863 packing, 14.69 per step for delays = 10.53% CPU
+   A  25   15,407    1,926   1,941    9.12   0.00          0.3    0.005/   0.005      21.921      12.600     536      19.04  PASS
+       planning alone: 3,219 cycles/move look-ahead, 3,226 packing, 0.0 per step for delays = 8.28% CPU
+   B  25   15,407    1,926   1,931   12.94   0.96         93.4    0.720/   0.807      12.116       0.760    1376      19.04  PASS
+       planning alone: 3,219 cycles/move look-ahead, 4,859 packing, 0.0 per step for delays = 10.37% CPU
+   C  25   15,407    1,926   1,931   11.73   0.01          1.0    0.006/   0.006      12.116       0.480    1504      19.04  PASS
+       planning alone: 3,220 cycles/move look-ahead, 4,858 packing, 14.34 per step for delays = 10.52% CPU
+Saved cpp/benchmarks/abc_real.csv
+
+circle r10, 0.2 mm, 100 mm/s (314 moves loaded, 1186 run)
+mode tol  steps/s  moves/s  pkts/s  load %  isr % isr cyc/step  jitter p99.9/max packing max total p99.9 queue B min buf ms  result
+   A   2    5,043      493     904    3.38   0.00          1.0    0.003/   0.003       1.998       1.973     488      19.00  PASS
+   A   2    5,043      493     904    3.38   0.00          1.0    0.003/   0.003       1.998       1.987     488      19.00  PASS
+   A   2    5,043      493     904    3.38   0.00          1.0    0.003/   0.003       1.998       1.973     488      19.00  PASS
+       planning alone: 3,452 cycles/move look-ahead, 5,424 packing, 0.0 per step for delays = 2.92% CPU
+   B   2    5,043      493     485    3.56   0.31         92.6    0.680/   1.480       1.488       0.867     448      19.00  PASS
+   B   2    5,043      493     485    3.56   0.31         92.6    0.680/   1.379       1.488       0.920     448      19.00  PASS
+   B   2    5,043      493     485    3.56   0.31         92.6    0.760/   1.386       1.488       0.973     448      19.00  PASS
+       planning alone: 3,451 cycles/move look-ahead, 4,462 packing, 0.0 per step for delays = 2.60% CPU
+   C   2    5,043      493     485    3.17   0.00          1.3    0.003/   0.003       1.488       0.787     888      19.00  PASS
+   C   2    5,043      493     485    3.17   0.00          1.3    0.003/   0.003       1.488       0.787     888      19.00  PASS
+   C   2    5,043      493     485    3.17   0.00          1.3    0.003/   0.003       1.488       0.787     888      19.00  PASS
+       planning alone: 3,453 cycles/move look-ahead, 4,458 packing, 13.82 per step for delays = 2.65% CPU
+   A  25    5,043      493     514    2.60   0.00          1.2    0.004/   0.004      22.560      22.453     160      19.00  PASS
+       planning alone: 3,453 cycles/move look-ahead, 3,153 packing, 0.0 per step for delays = 2.17% CPU
+   B  25    5,043      493     484    3.56   0.31         92.6    0.680/   1.379      14.421       3.987     448      19.00  PASS
+       planning alone: 3,449 cycles/move look-ahead, 4,442 packing, 0.0 per step for delays = 2.59% CPU
+   C  25    5,043      493     484    3.17   0.00          1.3    0.003/   0.003      14.421       3.987     888      19.00  PASS
+       planning alone: 3,453 cycles/move look-ahead, 4,432 packing, 13.77 per step for delays = 2.64% CPU
+Saved cpp/benchmarks/abc_real.csv
+
+circle r2, 0.1 mm, 50 mm/s (126 moves loaded, 1220 run)
+mode tol  steps/s  moves/s  pkts/s  load %  isr % isr cyc/step  jitter p99.9/max packing max total p99.9 queue B min buf ms  result
+   A   2    2,520      498   1,029    3.52   0.00          1.8    0.003/   0.003       1.977       1.980     392      19.00  PASS
+   A   2    2,520      498   1,029    3.52   0.00          1.8    0.003/   0.003       1.977       1.980     392      19.00  PASS
+   A   2    2,520      498   1,029    3.52   0.00          1.8    0.003/   0.003       1.977       1.980     392      19.00  PASS
+       planning alone: 3,454 cycles/move look-ahead, 5,676 packing, 0.0 per step for delays = 3.03% CPU
+   B   2    2,520      498     484    3.13   0.16         95.2    0.680/   1.219       1.599       0.693     448      19.00  PASS
+   B   2    2,520      498     484    3.13   0.16         95.2    0.760/   1.566       1.599       0.773     448      19.00  PASS
+   B   2    2,520      498     484    3.13   0.16         95.2    0.627/   0.960       1.599       0.640     448      19.00  PASS
+       planning alone: 3,454 cycles/move look-ahead, 3,866 packing, 0.0 per step for delays = 2.43% CPU
+   C   2    2,520      498     484    2.95   0.00          2.3    0.003/   0.003       1.599       0.013     556      19.00  PASS
+   C   2    2,520      498     484    2.95   0.00          2.3    0.003/   0.003       1.599       0.013     556      19.00  PASS
+   C   2    2,520      498     484    2.95   0.00          2.3    0.003/   0.003       1.599       0.013     556      19.00  PASS
+       planning alone: 3,451 cycles/move look-ahead, 3,860 packing, 11.57 per step for delays = 2.45% CPU
+   A  25    2,520      498     566    2.61   0.00          2.3    0.003/   0.003      23.620      23.623     160      19.00  PASS
+       planning alone: 3,455 cycles/move look-ahead, 3,106 packing, 0.0 per step for delays = 2.18% CPU
+   B  25    2,520      498     484    3.13   0.16         95.2    0.680/   1.067      23.428       0.867     448      19.01  PASS
+       planning alone: 3,450 cycles/move look-ahead, 3,857 packing, 0.0 per step for delays = 2.43% CPU
+   C  25    2,520      498     484    2.95   0.00          2.3    0.003/   0.003      23.428       0.013     556      19.00  PASS
+       planning alone: 3,455 cycles/move look-ahead, 3,855 packing, 9.64 per step for delays = 2.44% CPU
+Saved cpp/benchmarks/abc_real.csv
+
+1 mm reversals (2 moves loaded, 300 run)
+mode tol  steps/s  moves/s  pkts/s  load %  isr % isr cyc/step  jitter p99.9/max packing max total p99.9 queue B min buf ms  result
+   A   2    2,191       27   1,972    3.37   0.00          2.1    0.003/   0.003       1.940       1.943     560      19.00  PASS
+   A   2    2,191       27   1,972    3.37   0.00          2.1    0.003/   0.003       1.940       1.943     560      19.01  PASS
+   A   2    2,191       27   1,972    3.37   0.00          2.1    0.003/   0.003       1.940       1.943     560      19.00  PASS
+       planning alone: 3,408 cycles/move look-ahead, 152,357 packing, 0.0 per step for delays = 2.84% CPU
+   B   2    2,191       27     520    2.68   0.14         96.4    0.693/   1.805       1.984       1.987     384      19.00  PASS
+   B   2    2,191       27     520    2.68   0.14         96.4    0.707/   1.518       1.984       1.987     384      19.00  PASS
+   B   2    2,191       27     520    2.68   0.14         96.4    0.733/   1.885       1.984       1.987     384      19.00  PASS
+       planning alone: 3,403 cycles/move look-ahead, 110,793 packing, 0.0 per step for delays = 2.08% CPU
+   C   2    2,191       27     520    2.52   0.00          2.0    0.003/   0.003       1.984       1.987     304      19.00  PASS
+   C   2    2,191       27     520    2.52   0.00          2.0    0.003/   0.003       1.984       1.987     304      19.00  PASS
+   C   2    2,191       27     520    2.52   0.00          2.0    0.003/   0.003       1.984       1.987     304      19.00  PASS
+       planning alone: 3,416 cycles/move look-ahead, 110,756 packing, 14.14 per step for delays = 2.10% CPU
+   A  25    2,191       27     849    2.42   0.00          2.0    0.003/   0.003      25.356      25.359     208      19.00  PASS
+       planning alone: 3,410 cycles/move look-ahead, 106,026 packing, 0.0 per step for delays = 2.00% CPU
+   B  25    2,191       27     247    1.46   0.14         93.0    0.640/   1.434      16.206      16.213     224      19.00  PASS
+       planning alone: 3,401 cycles/move look-ahead, 45,778 packing, 0.0 per step for delays = 0.90% CPU
+   C  25    2,191       27     247    1.29   0.00          2.0    0.003/   0.003      16.206      16.209     320      19.00  PASS
+       planning alone: 3,414 cycles/move look-ahead, 45,759 packing, 14.52 per step for delays = 0.92% CPU
+Saved cpp/benchmarks/abc_real.csv
+
+real G-code, 100 mm/s (4096 moves loaded, 4096 run)
+mode tol  steps/s  moves/s  pkts/s  load %  isr % isr cyc/step  jitter p99.9/max packing max total p99.9 queue B min buf ms  result
+   A   2      831      291     662    0.69   0.00          6.4    0.004/   0.004       1.999       1.960     632      19.00  PASS
+   A   2      831      291     662    0.69   0.00          6.4    0.004/   0.004       1.999       1.960     632      19.00  PASS
+   A   2      831      291     662    0.69   0.00          6.4    0.004/   0.004       1.999       1.947     632      19.00  PASS
+       planning alone: 3,228 cycles/move look-ahead, 3,439 packing, 0.0 per step for delays = 1.29% CPU
+   B   2      831      291     301    0.73   0.06         99.8    0.547/   0.808       2.017       1.893    1024      19.00  PASS
+   B   2      831      291     301    0.72   0.06         99.8    0.533/   1.061       2.017       1.907    1024      19.00  PASS
+   B   2      831      291     301    0.72   0.06         99.8    0.680/   1.707       2.017       1.893    1024      19.00  PASS
+       planning alone: 3,228 cycles/move look-ahead, 2,403 packing, 0.0 per step for delays = 1.09% CPU
+   C   2      831      291     301    0.68   0.01          9.1    0.003/   0.003       2.017       1.907    2064      19.00  PASS
+   C   2      831      291     301    0.68   0.01          9.1    0.003/   0.003       2.017       1.907    2064      19.00  PASS
+   C   2      831      291     301    0.68   0.01          9.1    0.003/   0.003       2.017       1.907    2064      19.00  PASS
+       planning alone: 3,228 cycles/move look-ahead, 2,399 packing, 13.17 per step for delays = 1.10% CPU
+   A  25      831      291     558    0.69   0.00          6.5    0.004/   0.004      25.956      24.773     360      19.00  PASS
+       planning alone: 3,228 cycles/move look-ahead, 3,283 packing, 0.0 per step for delays = 1.26% CPU
+   B  25      831      291     286    0.72   0.06         99.3    0.547/   1.561      26.049      23.827    1024      19.00  PASS
+       planning alone: 3,228 cycles/move look-ahead, 2,260 packing, 0.0 per step for delays = 1.06% CPU
+   C  25      831      291     286    0.68   0.01          9.0    0.003/   0.003      26.049      23.827    2020      19.00  PASS
+       planning alone: 3,229 cycles/move look-ahead, 2,258 packing, 12.68 per step for delays = 1.07% CPU
+Saved cpp/benchmarks/abc_real.csv

@@ -1,0 +1,43 @@
+Idle loop: [999959, 999955, 999958, 999955, 999955] us
+  B  300 cycles    500,000 steps/s  480,000 of 480,000 edges, end +0.0010 ms, late 0.33 us  PASS
+  B  250 cycles    600,000 steps/s  600,000 of 600,000 edges, end +0.0010 ms, late 0.33 us  PASS
+  B  200 cycles    750,000 steps/s  720,000 of 720,000 edges, end +0.0010 ms, late 0.33 us  PASS
+  B  150 cycles  1,000,000 steps/s  1,020,000 of 1,020,000 edges, end +0.0010 ms, late 0.33 us  PASS
+  B  120 cycles  1,250,000 steps/s  1,260,000 of 1,260,000 edges, end +0.0000 ms, late 0.33 us  PASS
+  B  100 cycles  1,500,000 steps/s  1,500,000 of 1,500,000 edges, end +0.0000 ms, late 0.33 us  PASS
+  B   90 cycles  1,666,667 steps/s  1,680,000 of 1,680,000 edges, end +0.0000 ms, late 0.33 us  PASS
+  B   80 cycles  1,875,000 steps/s  1,860,000 of 1,860,000 edges, end +0.0000 ms, late 0.33 us  PASS
+  B   70 cycles  2,142,857 steps/s  2,160,000 of 2,160,000 edges, end +0.0000 ms, late 0.33 us  PASS
+  B   60 cycles  2,500,000 steps/s  1,620,000 of 2,520,000 edges, end -359.9940 ms, late 5.01 us  FAIL late
+  B   65 cycles  2,307,692 steps/s  2,280,000 of 2,280,000 edges, end +0.0000 ms, late 0.33 us  PASS
+  B   62 cycles  2,419,355 steps/s  2,400,000 of 2,400,000 edges, end +0.0000 ms, late 0.33 us  PASS
+  B   61 cycles  2,459,016 steps/s  2,460,000 of 2,460,000 edges, end +0.0000 ms, late 0.33 us  PASS
+  B   61 cycles  2,459,016 steps/s  9,840,000 of 9,840,000 edges, end +0.0000 ms, late 0.33 us  PASS
+  B   61 cycles  2,459,016 steps/s  9,840,000 of 9,840,000 edges, end +0.0000 ms, late 0.33 us  PASS
+  B   61 cycles  2,459,016 steps/s  9,840,000 of 9,840,000 edges, end +0.0000 ms, late 0.33 us  PASS
+--> B steps only: 61 cycles = 2,459,016 steps/s
+  D  300 cycles    500,000 steps/s  480,000 of 480,000 edges, end +0.0010 ms  PASS
+  D  250 cycles    600,000 steps/s  600,000 of 600,000 edges, end +0.0010 ms  PASS
+  D  200 cycles    750,000 steps/s  720,000 of 720,000 edges, end +0.0010 ms  PASS
+  D  150 cycles  1,000,000 steps/s  1,020,000 of 1,020,000 edges, end +0.0000 ms  PASS
+  D  120 cycles  1,250,000 steps/s  1,260,000 of 1,260,000 edges, end +0.0000 ms  PASS
+  D  100 cycles  1,500,000 steps/s  1,500,000 of 1,500,000 edges, end +0.0000 ms  PASS
+  D   90 cycles  1,666,667 steps/s  1,680,000 of 1,680,000 edges, end +0.0000 ms  PASS
+  D   80 cycles  1,875,000 steps/s  1,860,000 of 1,860,000 edges, end +0.0000 ms  PASS
+  D   70 cycles  2,142,857 steps/s  2,160,000 of 2,160,000 edges, end +0.0000 ms  PASS
+  D   60 cycles  2,500,000 steps/s  2,520,000 of 2,520,000 edges, end +0.0000 ms  PASS
+  D   50 cycles  3,000,000 steps/s  3,000,000 of 3,000,000 edges, end +0.0000 ms  PASS
+  D   45 cycles  3,333,333 steps/s  3,360,000 of 3,360,000 edges, end +0.0000 ms  PASS
+  D   40 cycles  3,750,000 steps/s  3,720,000 of 3,720,000 edges, end +0.0000 ms  PASS
+  D   36 cycles  4,166,667 steps/s  4,140,000 of 4,140,000 edges, end +0.0000 ms  PASS
+  D   32 cycles  4,687,500 steps/s  4,680,000 of 4,680,000 edges, end +0.0000 ms  PASS
+  D   28 cycles  5,357,143 steps/s  5,340,000 of 5,340,000 edges, end +0.0000 ms  PASS
+  D   24 cycles  6,250,000 steps/s  6,240,000 of 6,240,000 edges, end +0.0000 ms  PASS
+  D   20 cycles  7,500,000 steps/s  340 of 7,500,000 edges, end -999.9490 ms  FAIL late
+  D   22 cycles  6,818,182 steps/s  1,740,000 of 6,840,000 edges, end -747.9940 ms  FAIL late
+  D   23 cycles  6,521,739 steps/s  6,540,000 of 6,540,000 edges, end +0.0000 ms  PASS
+  D   23 cycles  6,521,739 steps/s  15,360,000 of 15,360,000 edges, end +0.0000 ms  PASS
+  D   23 cycles  6,521,739 steps/s  15,360,000 of 15,360,000 edges, end +0.0000 ms  PASS
+  D   23 cycles  6,521,739 steps/s  15,360,000 of 15,360,000 edges, end +0.0000 ms  PASS
+--> D steps only: 23 cycles = 6,521,739 steps/s
+Saved cpp/benchmarks/abcd_step_only.csv

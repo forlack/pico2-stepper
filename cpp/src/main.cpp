@@ -1,0 +1,227 @@
+// USB serial control: one text command per line in, one JSON object per line out.
+#include <cerrno>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+#include "hardware/clocks.h"
+#include "pico/bootrom.h"
+#include "pico/stdlib.h"
+#include "pio_batch_stepper.hpp"
+
+namespace {
+MotionParams params;
+uint32_t queue_us = 20000;
+
+const char* result_name(MoveResult r) {
+    switch (r) {
+        case MoveResult::None: return "none";
+        case MoveResult::Complete: return "complete";
+        case MoveResult::Stopped: return "stopped";
+        case MoveResult::Aborted: return "aborted";
+        case MoveResult::Underrun: return "underrun";
+        case MoveResult::CountMismatch: return "count_mismatch";
+    }
+    return "unknown";
+}
+
+void print_status(PioBatchStepper& motor, const char* type) {
+    const StepperStatus s = motor.status();
+    const auto b = [](bool v) { return v ? "true" : "false"; };
+    printf("{\"type\":\"%s\",\"moving\":%s,\"enabled\":%s,\"dry\":%s,\"position\":%lld,"
+           "\"position_certain\":%s,\"planned_speed\":%.1f,\"planned_steps\":%lu,"
+           "\"emitted_steps\":%lu,\"planned_us\":%llu,\"elapsed_us\":%llu,"
+           "\"queued_packets\":%lu,\"result\":\"%s\"}\n",
+           type, b(s.moving), b(s.enabled), b(s.dry_run), s.position, b(s.position_certain),
+           s.planned_speed, (unsigned long)s.planned_steps, (unsigned long)s.emitted_steps,
+           s.planned_us, s.elapsed_us, (unsigned long)s.queued_packets, result_name(s.result));
+}
+
+void print_params() {
+    printf("{\"type\":\"params\",\"speed\":%.3f,\"accel\":%.3f,\"start\":%.3f,"
+           "\"batch_us\":%lu,\"queue_us\":%lu,\"batch_steps\":%lu}\n",
+           params.speed, params.accel, params.start_speed,
+           (unsigned long)params.batch_us, (unsigned long)queue_us,
+           (unsigned long)params.max_batch_steps);
+}
+
+void reply(const char* error) {
+    if (error) printf("{\"type\":\"error\",\"message\":\"%s\"}\n", error);
+    else printf("{\"type\":\"ok\"}\n");
+}
+
+bool parse_number(const char* text, double& out) {
+    if (!text) return false;
+    char* end;
+    out = strtod(text, &end);
+    return end != text && *end == 0 && std::isfinite(out);
+}
+
+bool parse_steps(const char* text, int32_t& out) {
+    if (!text) return false;
+    char* end;
+    errno = 0;
+    const long long v = strtoll(text, &end, 10);
+    if (errno || end == text || *end || v < -1000000000LL || v > 1000000000LL) return false;
+    out = static_cast<int32_t>(v);
+    return true;
+}
+
+const char* set_param(const char* name, const char* text) {
+    double v;
+    if (!name || !parse_number(text, v)) return "usage: set <name> <number>";
+    const auto in = [&](double lo, double hi) { return v >= lo && v <= hi; };
+    if (!strcmp(name, "speed")) {
+        if (!in(1, 150000)) return "speed range is 1..150000";
+        params.speed = v;
+    } else if (!strcmp(name, "accel")) {
+        if (!in(1, 2000000)) return "accel range is 1..2000000";
+        params.accel = v;
+    } else if (!strcmp(name, "start")) {
+        if (!in(1, 5000)) return "start range is 1..5000";
+        params.start_speed = v;
+    } else if (!strcmp(name, "batch_us")) {
+        if (!in(500, 100000)) return "batch_us range is 500..100000";
+        params.batch_us = static_cast<uint32_t>(v);
+    } else if (!strcmp(name, "queue_us")) {
+        if (!in(5000, 100000)) return "queue_us range is 5000..100000";
+        queue_us = static_cast<uint32_t>(v);
+    } else if (!strcmp(name, "batch_steps")) {  // benchmark only: moves then need dry on
+        if (!in(0, 1000000)) return "batch_steps range is 0..1000000 (0 = off)";
+        params.max_batch_steps = static_cast<uint32_t>(v);
+    } else {
+        return "names: speed accel start batch_us queue_us batch_steps";
+    }
+    return nullptr;
+}
+
+void handle(PioBatchStepper& motor, char* line) {
+    const char* cmd = strtok(line, " \t");
+    if (!cmd) return;
+    const char* a = strtok(nullptr, " \t");
+    const char* b = strtok(nullptr, " \t");
+    const char* c = strtok(nullptr, " \t");
+    const auto is = [&](const char* name) { return !strcmp(cmd, name); };
+
+    if (is("status")) {
+        print_status(motor, "status");
+    } else if (is("params")) {
+        print_params();
+    } else if (is("set")) {
+        const char* error = set_param(a, b);
+        if (error) reply(error);
+        else print_params();
+    } else if (is("enable")) {
+        reply(motor.enable());
+    } else if (is("disable")) {
+        reply(motor.disable());
+    } else if (is("dry")) {
+        if (a && !strcmp(a, "on")) reply(motor.set_dry_run(true));
+        else if (a && !strcmp(a, "off")) reply(motor.set_dry_run(false));
+        else reply("usage: dry on|off");
+    } else if (is("move") || is("move_const")) {
+        int32_t steps;
+        if (!parse_steps(a, steps)) {
+            reply("usage: move|move_const <microsteps>, up to +/-1000000000");
+            return;
+        }
+        MotionParams p = params;
+        if (is("move_const")) p.accel = 0;
+        reply(motor.move(steps, p, queue_us));
+    } else if (is("bench")) {
+        // Constant rate through the whole pipeline, one step every PERIOD cycles.
+        double period;
+        int32_t steps;
+        BenchPulse pulse;
+        pulse.fast_pad = c && !strcmp(c, "fastpad");
+        pulse.fast = pulse.fast_pad || (c && !strcmp(c, "fast"));
+        if ((c && !pulse.fast) || !parse_number(a, period) || period < 3 || period > 100000 ||
+            period != std::floor(period) || !parse_steps(b, steps) || steps <= 0) {
+            reply("usage: bench <period in cycles, 5..100000> <steps> [fast|fastpad], minimum 3 if fast");
+            return;
+        }
+        MotionParams p = params;
+        p.accel = 0;
+        p.speed = clock_get_hz(clk_sys) / period;
+        pulse.period = static_cast<uint32_t>(period);
+        reply(motor.move(steps, p, queue_us, pulse));
+    } else if (is("spin")) {
+        double iterations;
+        SpinResult r;
+        const bool timer_off = b && !strcmp(b, "idle");
+        if (!parse_number(a, iterations) || iterations < 1 || iterations > 500e6 ||
+            (b && !timer_off)) {
+            reply("usage: spin <iterations, up to 500000000> [idle]");
+            return;
+        }
+        const char* error = motor.spin(static_cast<uint32_t>(iterations), timer_off, r);
+        if (error) {
+            reply(error);
+            return;
+        }
+        printf("{\"type\":\"spin\",\"iterations\":%.0f,\"elapsed_us\":%llu,"
+               "\"moving_start\":%s,\"moving_end\":%s}\n",
+               std::floor(iterations), r.elapsed_us, r.moving_start ? "true" : "false",
+               r.moving_end ? "true" : "false");
+    } else if (is("profile")) {
+        const Profile p = motor.profile();
+        const auto print = [](const char* name, const CycleStat& s) {
+            printf(",\"%s\":{\"count\":%lu,\"total\":%llu,\"max\":%lu}", name,
+                   (unsigned long)s.count, s.total, (unsigned long)s.max);
+        };
+        printf("{\"type\":\"profile\"");
+        print("tick", p.tick);
+        print("plan", p.plan);
+        print("dma", p.dma);
+        printf("}\n");
+    } else if (is("stop")) {
+        motor.stop();
+        reply(nullptr);
+    } else if (is("abort")) {
+        motor.abort();
+        reply(nullptr);
+    } else if (is("zero")) {
+        reply(motor.zero());
+    } else if (is("bootsel")) {
+        // Rebooting releases EN, so only allow it with the driver off.
+        const char* error = motor.disable();
+        reply(error);
+        if (!error) {
+            stdio_flush();
+            sleep_ms(100);
+            reset_usb_boot(0, 0);
+        }
+    } else if (is("help")) {
+        printf("{\"type\":\"help\",\"commands\":\"status | params | set NAME VALUE | enable | "
+               "disable | dry on/off | move N | move_const N | bench PERIOD STEPS [fast/fastpad] | spin N [idle] | profile | stop | abort | zero | bootsel\"}\n");
+    } else {
+        reply("unknown command: try help");
+    }
+}
+}  // namespace
+
+int main() {
+    PioBatchStepper::init_pins_safe();
+    stdio_init_all();
+    static PioBatchStepper motor;
+    motor.init();
+
+    char line[96];
+    size_t length = 0;
+    bool overflow = false;
+    while (true) {
+        const int c = getchar_timeout_us(1000);
+        if (c == '\n' || c == '\r') {
+            line[length] = 0;
+            if (overflow) reply("line too long");
+            else handle(motor, line);
+            length = 0;
+            overflow = false;
+        } else if (c >= 0) {
+            if (length < sizeof(line) - 1) line[length++] = static_cast<char>(c);
+            else overflow = true;
+        }
+        if (motor.take_finished()) print_status(motor, "finished");
+    }
+}

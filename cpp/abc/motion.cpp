@@ -1,0 +1,598 @@
+#include "motion.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+double Span::exact_time(uint32_t i) const {
+    const double s = s0 + i * ds;
+    if (s <= 0) return t0;
+    if (accel == 0) return t0 + s / v0;
+    // This form of the solution also works when accel is 0.
+    return t0 + 2 * s / (v0 + std::sqrt(std::max(0.0, v0 * v0 + 2 * accel * s)));
+}
+
+void MotionSource::begin(const Move* moves, uint32_t count, uint32_t total,
+                         const MotionConfig& c) {
+    moves_ = moves;
+    count_ = count;
+    total_ = total;
+    clock_ = c.clock_hz;
+    accel_ = c.accel / (clock_ * clock_);
+    // Klipper's junction deviation: corner_speed^2 * (sqrt(2) - 1) / accel
+    const double corner = c.corner_speed / clock_;
+    corner_ = corner * corner * (std::sqrt(2.0) - 1);  // deviation * accel
+    loaded_ = done_ = first_ = size_ = ready_ = 0;
+    have_previous_ = false;
+    entry2_ = 0;
+    time_ = x_ = position_ = 0;
+    phase_ = 3;
+    last_phase_ = 2;
+    steps_ = used_ = 0;
+}
+
+void MotionSource::refill() {
+    const float clock = static_cast<float>(clock_), corner = static_cast<float>(corner_);
+    const float accel2 = static_cast<float>(2 * accel_);
+    while (size_ < kWindow && loaded_ < total_) {
+        const Move& m = moves_[loaded_++ % count_];
+        const float length = std::sqrt(m.dx * m.dx + m.dy * m.dy);
+        if (length < 1e-6f || m.speed <= 0) continue;
+        Block& b = block(size_++);
+        const float speed = m.speed / clock, scale = 1 / length;
+        b = {length, m.dx * scale, m.dy * scale, m.dx, speed * speed, 0, 0};
+        if (have_previous_) {
+            const float dot = b.ux * prev_ux_ + b.uy * prev_uy_;
+            float limit = std::min(prev_speed2_, b.speed2);
+            if (dot < 0.999999f) {
+                const float half = std::sqrt(std::max(0.0f, 0.5f * (1 + dot)));
+                limit = std::min(limit, half < 1e-4f ? 0.0f : corner * half / (1 - half));
+            }
+            b.max_entry2 = limit;
+        }
+        have_previous_ = true;
+        prev_ux_ = b.ux;
+        prev_uy_ = b.uy;
+        prev_speed2_ = b.speed2;
+    }
+    // Work backwards from a stop at the end of the window.
+    float exit2 = 0;
+    for (uint32_t i = size_; i-- > 0;) {
+        Block& b = block(i);
+        exit2 = b.entry2 = std::min(b.max_entry2, exit2 + accel2 * b.length);
+    }
+    ready_ = loaded_ < total_ ? std::min(size_, kGroup) : size_;
+}
+
+template <class T>
+void MotionSource::plan_phases(const Block& b, T entry2, T end2) {
+    const T length = b.length, speed2 = b.speed2, accel = static_cast<T>(accel_);
+    if (entry2 == speed2 && end2 == speed2) {  // full speed all the way
+        const T v = std::sqrt(speed2);
+        phases_[1] = {double(v), double(v), 0, double(length), double(length / v)};
+        phase_ = last_phase_ = 1;
+        return;
+    }
+    const T peak2 = std::max({std::min(speed2, accel * length + T(0.5) * (entry2 + end2)),
+                              entry2, end2});
+    const T half = T(0.5) / accel, inverse = 1 / accel;
+    const T up = (peak2 - entry2) * half, down = (peak2 - end2) * half;
+    T flat = length - up - down;
+    if (flat < length * T(1e-6)) flat = 0;  // only rounding
+    const T v0 = std::sqrt(entry2), peak = std::sqrt(peak2), v1 = std::sqrt(end2);
+    phases_[0] = {double(v0), double(peak), accel_, double(up), double((peak - v0) * inverse)};
+    phases_[1] = {double(peak), double(peak), 0, double(flat), double(flat / peak)};
+    phases_[2] = {double(peak), double(v1), -accel_, double(down), double((peak - v1) * inverse)};
+    phase_ = 0;
+    last_phase_ = down > 0 ? 2 : flat > 0 ? 1 : 0;
+}
+
+bool MotionSource::start_block() {
+    if (ready_ == 0) refill();
+    if (size_ == 0) return false;
+    const Block b = block(0);
+    const float end2 = size_ > 1 ? std::min(block(1).entry2,
+                                            entry2_ + static_cast<float>(2 * accel_) * b.length)
+                                 : 0.0f;
+    first_ = (first_ + 1) % kWindow;
+    --size_;
+    --ready_;
+    ++done_;
+
+    // Floats are accurate enough for short moves. Long ones need doubles.
+    if (b.length <= 2000) plan_phases<float>(b, entry2_, end2);
+    else plan_phases<double>(b, entry2_, end2);
+    entry2_ = end2;
+    phase_start_ = 0;
+
+    // A step happens halfway between two microstep positions.
+    const double end_x = x_ + b.dx;
+    const double to = std::floor(end_x + 0.5);
+    const int32_t steps = static_cast<int32_t>(to - position_);
+    steps_ = static_cast<uint32_t>(steps < 0 ? -steps : steps);
+    used_ = 0;
+    if (steps_) {
+        dir_ = steps > 0 ? 1 : -1;
+        ds_ = 1 / std::fabs(b.ux);
+        s_first_ = std::max(0.0, dir_ * (position_ + 0.5 * dir_ - x_) * ds_);
+    }
+    x_ = end_x;
+    position_ = to;
+    return true;
+}
+
+bool MotionSource::next(Span& out) {
+    for (;;) {
+        if (phase_ > last_phase_ && !start_block()) return false;
+        while (phase_ <= last_phase_) {
+            const Phase& p = phases_[phase_];
+            uint32_t n = steps_ - used_;
+            double first = 0;
+            if (n && p.length <= 0 && phase_ < last_phase_) n = 0;
+            if (n) {
+                first = s_first_ + used_ * ds_ - phase_start_;
+                if (phase_ < last_phase_) {  // the last phase takes whatever is left
+                    const double room = p.length - first;
+                    if (room < 0) {
+                        n = 0;
+                    } else if (p.length <= 2000) {
+                        const float fit = static_cast<float>(room) / static_cast<float>(ds_);
+                        if (fit + 1 < static_cast<float>(n)) n = static_cast<uint32_t>(fit) + 1;
+                    } else {
+                        const double fit = std::floor(room / ds_) + 1;
+                        if (fit < n) n = static_cast<uint32_t>(fit);
+                    }
+                }
+            }
+            if (n) {
+                out.t0 = time_;
+                out.v0 = p.v0;
+                out.accel = p.accel;
+                out.s0 = first;
+                out.ds = ds_;
+                out.count = n;
+                out.dir = dir_;
+                out.step_time = p.accel == 0 ? static_cast<float>(ds_) / static_cast<float>(p.v0) : 0;
+                // Up to 10 ms and 256 microsteps, float rounding is well under 1 us.
+                out.fast = p.duration <= 1.5e6 && p.length <= 256;
+                if (out.fast) {
+                    const bool slowing = p.accel < 0;
+                    out.from = slowing ? time_ + p.duration : time_;
+                    out.sign = slowing ? -1.0f : 1.0f;
+                    out.v = static_cast<float>(slowing ? p.v1 : p.v0);
+                    out.v2 = out.v * out.v;
+                    out.a2 = static_cast<float>(2 * accel_);
+                    out.first = static_cast<float>(slowing ? p.length - first : first);
+                    out.spacing = static_cast<float>(slowing ? -ds_ : ds_);
+                    if (p.accel == 0) {  // cycles instead of distance
+                        out.first /= out.v;
+                        out.spacing = out.step_time;
+                    }
+                }
+            }
+            used_ += n;
+            time_ += p.duration;
+            phase_start_ += p.length;
+            ++phase_;
+            if (n) return true;
+        }
+    }
+}
+
+StepRun to_run(const QuadPacket& p) {
+    constexpr double kOne = 4294967296.0;
+    const double whole = std::floor(p.t0);
+    const uint64_t low = static_cast<uint64_t>(whole) & 0xffffffffu;
+    return {low << 32 | static_cast<uint64_t>((p.t0 - whole) * kOne),
+            static_cast<uint64_t>(p.gap * kOne), static_cast<int64_t>(p.add * kOne),
+            p.count, p.dir > 0 ? 1u : 0u};
+}
+
+void Packer::begin(const Move* moves, uint32_t count, uint32_t total, const MotionConfig& c,
+                   uint32_t packet_overhead) {
+    source_.begin(moves, count, total, c);
+    span_ = {};
+    index_ = clamped_ = 0;
+    guess_ = 1;
+    overhead_ = packet_overhead;
+    tolerance_ = c.tolerance;
+    min_gap_ = c.min_gap;
+    max_count_ = c.max_count;
+    half_gap_limit_ = c.half_gap_limit;
+    last_ = 0;
+    max_packet_time_ = c.max_packet_time;
+    any_ = have_next_time_ = false;
+    times_start_ = times_count_ = 0;
+}
+
+bool Packer::load() {
+    if (index_ < span_.count) return true;
+    index_ = 0;
+    if (source_.next(span_)) return true;
+    span_.count = 0;
+    return false;
+}
+
+// Start from twice the size that worked last time.
+uint32_t Packer::first_guess() const {
+    return std::min({guess_ * 2, max_count_, span_.count - index_});
+}
+
+// Behind schedule. Each packet adds overhead, so one-step packets may never catch
+// up. Use a bigger one while it would still end late.
+void Packer::catch_up(LinearPacket& out) {
+    const uint32_t most = std::min(max_count_, span_.count - index_);
+    uint32_t n = 1;
+    while (n * 2 <= most && last_ + overhead_ + min_gap_ * (n * 2) >
+                                span_.time(index_ + n * 2 - 1)) {
+        n *= 2;
+    }
+    clamped_ += n;
+    out = {n, static_cast<uint32_t>(min_gap_), span_.dir};
+    last_ += overhead_ + min_gap_ * n;
+    advance(n);
+    guess_ = n;
+}
+
+bool Packer::next_linear(LinearPacket& out) {
+    if (!load()) return false;
+    for (uint32_t n = first_guess();; n /= 2) {
+        const double end = span_.time(index_ + n - 1);
+        double period = std::floor((end - last_ - overhead_) / n + 0.5);
+        bool good = period >= min_gap_;
+        if (n > 1 && good) {
+            // Use the times as rounded for PIO, so rounding counts as error too.
+            const double limit = half_gap_limit_ ? std::min(tolerance_, 0.5 * period) : tolerance_;
+            const uint32_t points[] = {0, n / 4, n / 2, n - 1 - n / 4, n - 1};
+            for (uint32_t i : points) {
+                const double actual = last_ + overhead_ + period * (i + 1);
+                if (std::fabs(actual - span_.time(index_ + i)) > limit) {
+                    good = false;
+                    break;
+                }
+            }
+        }
+        if (!good && n > 1) continue;
+        if (!good) {
+            catch_up(out);
+            return true;
+        }
+        out = {n, static_cast<uint32_t>(period), span_.dir};
+        last_ += overhead_ + period * n;
+        index_ += n;
+        guess_ = n;
+        return true;
+    }
+}
+
+bool Packer::next_quad(QuadPacket& out) {
+    if (!load()) return false;
+    double t0 = span_.time(index_);
+    if (any_ && t0 < last_ + min_gap_) {  // too close to the last step: move this one only
+        t0 = last_ + min_gap_;
+        ++clamped_;
+        out = {t0, 0, 0, 1, span_.dir};
+        last_ = t0;
+        ++index_;
+        return true;
+    }
+    for (uint32_t n = first_guess();; n /= 2) {
+        double gap = 0, add = 0;
+        const uint32_t last = n - 1;
+        bool good = true;
+        if (n > 1) {
+            const double end = span_.time(index_ + last) - t0;
+            const uint32_t mid = last / 2;
+            gap = end / last;
+            if (mid) {  // pass through the first, middle and last steps
+                const double half = (span_.time(index_ + mid) - t0) / mid;
+                add = 2 * (gap - half) / (last - mid);
+                gap = half - add * (mid - 1) * 0.5;
+            }
+            good = gap >= min_gap_ && gap + add * (last - 1) >= min_gap_;
+            if (good && n > 3) {
+                const double limit = half_gap_limit_ ? std::min(tolerance_, 0.5 * end / last) : tolerance_;
+                const uint32_t points[] = {1, (last + 3) / 4, last - (last + 3) / 4, last - 1};
+                for (uint32_t i : points) {
+                    const double at = t0 + gap * i + add * i * (i - 1.0) * 0.5;
+                    if (std::fabs(at - span_.time(index_ + i)) > limit) {
+                        good = false;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!good) continue;  // n == 1 is always good
+        out = {t0, gap, add, n, span_.dir};
+        last_ = t0 + gap * last + add * last * (last - 1.0) * 0.5;
+        any_ = true;
+        index_ += n;
+        guess_ = n;
+        return true;
+    }
+}
+
+double Packer::next_time() {
+    if (!have_next_time_) {
+        next_time_ = span_.time(index_);
+        have_next_time_ = true;
+    }
+    return next_time_;
+}
+
+int32_t Packer::error_limit(int32_t gap) const {
+    const int32_t most = static_cast<int32_t>(tolerance_);
+    return half_gap_limit_ ? std::min(most, gap / 2) : most;
+}
+
+namespace {
+// The whole-number periods that keep every step so far within its limit.
+struct Periods {
+    int32_t low, high;
+    // Step k (1 = first) must be within `limit` of time t. Multiplies to see
+    // whether each bound changes, and divides only if it does.
+    bool add(int32_t k, int32_t t, int32_t limit) {
+        if (limit <= 0) return false;
+        int32_t lo = low, hi = high;
+        if (static_cast<int64_t>(lo) * k < t - limit) lo = (t - limit + k - 1) / k;
+        if (static_cast<int64_t>(hi) * k > t + limit) hi = (t + limit) / k;
+        if (lo > hi) return false;
+        low = lo;
+        high = hi;
+        return true;
+    }
+};
+}  // namespace
+
+bool Packer::next_merged(LinearPacket& out) {
+    if (!load()) return false;
+    const int dir = span_.dir;
+    const double base = last_ + overhead_;  // all times below are relative to this
+    const double wait = next_time() - base;
+    if (wait > (1 << 28)) {  // a very long wait gets its own packet
+        out = {1, static_cast<uint32_t>(std::min(wait, 4e9)), dir};
+        last_ = base + out.period;
+        advance(1);
+        return true;
+    }
+
+    const int32_t longest = static_cast<int32_t>(std::min<double>(max_packet_time_, 1 << 28));
+    Periods periods{static_cast<int32_t>(min_gap_), 1 << 29};
+    int32_t previous = -static_cast<int32_t>(overhead_);
+    uint32_t n = 0, piece = std::max<uint32_t>(1, guess_), largest = 1;
+    bool shrinking = false;
+
+    while (n < max_count_) {
+        // A span from another move joins the packet if the direction is the same.
+        if (!load() || span_.dir != dir) break;
+        const double start = next_time() - base;
+        if (n && start > longest) break;
+        const int32_t first = static_cast<int32_t>(start);
+        const uint32_t most = std::min(span_.count - index_, max_count_ - n);
+
+        if (span_.step_time > 0) {
+            // Constant speed: the error changes in a straight line, so only the first
+            // and last steps matter. Work out how far the packet can go.
+            if (!periods.add(n + 1, first, error_limit(first - previous))) break;
+            uint32_t m = most;
+            int32_t last = first;
+            if (m > 1) {
+                const float gap = span_.step_time;
+                const int32_t limit = error_limit(static_cast<int32_t>(gap));
+                const auto shorten = [&m](float steps) {
+                    if (steps < static_cast<float>(m)) m = steps < 1 ? 1 : static_cast<uint32_t>(steps);
+                };
+                // `first` before the periods it would have had if this speed had
+                // started at step 0. Whole numbers, so nothing is lost here.
+                const int64_t low_lead = int64_t(periods.low) * (n + 1) - first - limit;
+                const int64_t high_lead = int64_t(periods.high) * (n + 1) - first + limit;
+                const float low_slope = static_cast<float>(periods.low) - gap;
+                const float high_slope = gap - static_cast<float>(periods.high);
+                if (low_slope > 0) shorten(1 - static_cast<float>(low_lead) / low_slope);
+                if (high_slope > 0) shorten(1 + static_cast<float>(high_lead) / high_slope);
+                if (static_cast<float>(first) + gap * static_cast<float>(m - 1) >
+                    static_cast<float>(longest)) {
+                    shorten(1 + static_cast<float>(std::max<int32_t>(0, longest - first)) / gap);
+                }
+                // Rounding to a whole period can make it slightly shorter.
+                for (; m > 1; m -= 1 + m / 16) {
+                    last = static_cast<int32_t>(start + double(gap) * (m - 1));
+                    if (span_.fast ? periods.add(n + m, last, limit)
+                                   : periods.add(n + m, last = static_cast<int32_t>(
+                                         span_.time(index_ + m - 1) - base), limit)) break;
+                }
+                if (m <= 1) {
+                    m = 1;
+                    last = first;
+                }
+            }
+            n += m;
+            largest = std::max(largest, std::min<uint32_t>(m, 64));
+            advance(m);
+            previous = last;
+            if (m < most) break;  // it cannot go any further
+            continue;
+        }
+
+        // Speeding up or slowing down: add pieces short enough to be nearly straight.
+        uint32_t m = std::min(piece, most);
+        bool good = false;
+        for (;;) {
+            int32_t last = first, bend = 0;
+            if (m > 1) {
+                last = static_cast<int32_t>(span_.time(index_ + m - 1) - base);
+                if (m > 2) {
+                    const int32_t mid = static_cast<int32_t>(m - 1) / 2;
+                    const int32_t straight = first + static_cast<int32_t>(
+                        int64_t(last - first) * mid / static_cast<int32_t>(m - 1));
+                    const int32_t at = static_cast<int32_t>(span_.time(index_ + mid) - base);
+                    bend = at > straight ? at - straight : straight - at;
+                }
+            }
+            if (m == 1 || (bend * 4 <= static_cast<int32_t>(tolerance_) && last <= longest)) {
+                const int32_t gap = m > 1 ? (last - first) / static_cast<int32_t>(m - 1)
+                                          : first - previous;
+                // The bend is close to its largest near the middle, so add a margin.
+                const int32_t limit = error_limit(gap) - bend - bend / 4 - (bend ? 2 : 0);
+                Periods trial = periods;
+                if (trial.add(n + 1, first, limit) && (m == 1 || trial.add(n + m, last, limit))) {
+                    periods = trial;
+                    previous = last;
+                    good = true;
+                    break;
+                }
+            }
+            if (m == 1) break;
+            m /= 2;
+            shrinking = true;
+            // Do not spend time chasing a few more steps for a long packet.
+            if (m * 8 < n) break;
+        }
+        if (!good) break;
+        n += m;
+        largest = std::max(largest, m);
+        advance(m);
+        piece = shrinking ? m : m * 2;
+    }
+
+    if (n == 0) {
+        catch_up(out);
+        return true;
+    }
+    // End as close to the last step as possible, so errors do not carry over.
+    const int32_t count = static_cast<int32_t>(n);
+    const int32_t period = std::min(std::max((previous + count / 2) / count, periods.low),
+                                    periods.high);
+    out = {n, static_cast<uint32_t>(period), dir};
+    last_ = base + double(period) * count;
+    guess_ = std::min(largest, max_count_);
+    return true;
+}
+
+void Packer::load_times() {
+    if (times_start_ >= kTimes) {
+        std::copy(times_ + times_start_, times_ + times_start_ + times_count_, times_);
+        times_start_ = 0;
+    }
+    while (times_count_ < kTimes) {
+        if (!load()) return;
+        if (times_count_ && span_.dir != times_dir_) return;  // one direction per packet
+        const double t = span_.time(index_);
+        if (times_count_ && t - last_ > (1 << 28)) return;  // keeps the math in 32 bits
+        times_dir_ = span_.dir;
+        times_[times_start_ + times_count_++] =
+            static_cast<uint32_t>(static_cast<uint64_t>(std::max(0.0, t)));
+        ++index_;
+    }
+}
+
+// With this `add`, find how many steps fit. Step j must satisfy
+//   early_j <= interval * j + add * j * (j - 1) / 2 <= t_j
+Packer::Reach Packer::reach(int32_t add, uint32_t n) const {
+    const uint32_t* t = times_ + times_start_;
+    const uint32_t base = static_cast<uint32_t>(static_cast<uint64_t>(last_));
+    const int32_t most_early = static_cast<int32_t>(tolerance_);
+    int32_t low = 0, high = 0, sum = 0, previous = 0;
+    // The steps that set the two bounds, for working out which `add` to try next.
+    int32_t low_j = 1, low_time = 0, high_j = 1, high_time = 0;
+    for (int32_t j = 1; j <= static_cast<int32_t>(n); ++j) {
+        const int32_t at = static_cast<int32_t>(t[j - 1] - base);
+        int32_t early = (at - previous) / 2;
+        if (early > most_early) early = most_early;
+        if (early < 0) early = 0;
+        const int32_t from = at - early;
+        previous = at;
+        if (j == 1) {
+            low = low_time = from;
+            high = high_time = at;
+            continue;
+        }
+        sum += add * (j - 1);
+        // Multiply to see whether a bound changes. Divide only if it does.
+        if (low * j + sum < from) {
+            const int32_t need = from - sum;
+            const int32_t value = need > 0 ? (need + j - 1) / j : need / j;
+            if (value > high) {
+                return {static_cast<uint32_t>(j - 1), high, 1,
+                        2 * (double(from) / j - double(high_time) / high_j) / (j - high_j)};
+            }
+            low = value;
+            low_j = j;
+            low_time = from;
+        }
+        if (high * j + sum > at) {
+            const int32_t room = at - sum;
+            const int32_t value = room >= 0 ? room / j : -((-room + j - 1) / j);
+            if (value < low) {
+                // If this same step set `low`, only whole-number rounding is in the way.
+                const double limit = low_j == j ? 32767.0
+                    : 2 * (double(at) / j - double(low_time) / low_j) / (j - low_j);
+                return {static_cast<uint32_t>(j - 1), high, -1, limit};
+            }
+            high = value;
+            high_j = j;
+            high_time = at;
+        }
+    }
+    return {n, high, 0, 0};
+}
+
+bool Packer::next_int(IntPacket& out) {
+    load_times();
+    if (times_count_ == 0) return false;
+    const uint32_t base = static_cast<uint32_t>(static_cast<uint64_t>(last_));
+    const int32_t first = static_cast<int32_t>(times_[times_start_] - base);
+    const int32_t shortest = static_cast<int32_t>(min_gap_);
+    const uint32_t n = std::min({times_count_, max_count_, kTimes});
+
+    uint32_t count = 1;
+    int32_t add = 0, interval = first;
+    if (first < shortest) {
+        interval = shortest;  // too close to the last step, so delay this one
+        ++clamped_;
+    } else if (n > 1 && first < (1 << 28)) {
+        // Narrow the range of `add`, using the two steps that conflicted each time.
+        int32_t add_low = -32768, add_high = 32767, test = 0;
+        Reach best{0, 0, 0, 0}, zero{0, 0, 0, 0};
+        int32_t best_add = 0;
+        for (;;) {
+            const Reach r = reach(test, n);
+            if (test == 0) zero = r;
+            if (r.count > best.count) {
+                best = r;
+                best_add = test;
+            }
+            if (r.side == 0) break;
+            if (r.side > 0) {
+                add_low = test + 1;
+                if (r.limit > add_low) add_low = static_cast<int32_t>(std::min(40000.0, std::floor(r.limit)));
+            } else {
+                add_high = test - 1;
+                if (r.limit < add_high) add_high = static_cast<int32_t>(std::max(-40000.0, std::ceil(r.limit)));
+            }
+            if (add_low > add_high) break;
+            test = add_low + (add_high - add_low) / 2;
+        }
+        // Like Klipper, use a constant interval if it covers nearly as many steps.
+        if (zero.count + zero.count / 16 >= best.count) {
+            best = zero;
+            best_add = 0;
+        }
+        count = best.count;
+        add = best_add;
+        interval = best.interval;
+        while (count > 1 && (interval < shortest ||
+                             interval + add * static_cast<int32_t>(count - 1) < shortest)) {
+            count /= 2;
+        }
+        if (count == 1) {
+            add = 0;
+            interval = first;
+        }
+    }
+    out = {static_cast<uint32_t>(interval), static_cast<int16_t>(add),
+           static_cast<uint16_t>(count), times_dir_ > 0 ? 1u : 0u};
+    last_ = std::floor(last_) + double(interval) * count + 0.5 * add * count * (count - 1.0);
+    times_start_ += count;
+    times_count_ -= count;
+    return true;
+}

@@ -1,0 +1,90 @@
+.pio_version 0
+
+; H = high delay, preloaded in ISR. STEP is high for H + 2 cycles in all three.
+
+; A: evenly spaced steps. Word 1 = dir | (count - 1) << 1, word 2 = low delay L.
+; Same idea as the motor firmware, but it waits BEFORE each step so that DIR
+; changes get enough setup time.
+;   period = L + H + 5, packet overhead = 4 cycles
+.program abc_batch
+.side_set 1
+.wrap_target
+    pull block       side 0
+    out pins, 1      side 0
+    out x, 31        side 0
+    pull block       side 0
+step:
+    mov y, osr       side 0
+low:
+    jmp y-- low      side 0
+    mov y, isr       side 1
+high:
+    jmp y-- high     side 1
+    jmp x-- step     side 0
+.wrap
+
+; B: one pulse per word, started by the CPU. Bit 0 = dir.
+; About 100 cycles between DIR and STEP. This is the same for every step.
+.program abc_pulse
+.side_set 1
+.wrap_target
+    pull block       side 0
+    out pins, 1      side 0
+    set y, 31        side 0
+setup:
+    jmp y-- setup    side 0 [2]
+    mov x, isr       side 1
+high:
+    jmp x-- high     side 1
+.wrap
+
+; B, single-move speed test only: no DIR setup time. DIR never changes in that test.
+;   shortest period = H + 4
+.program abc_pulse_fast
+.side_set 1
+.wrap_target
+    pull block       side 0
+    out pins, 1      side 0
+    mov x, isr       side 1
+high:
+    jmp x-- high     side 1
+.wrap
+
+; C: one word per step = dir | L << 1. Autopull at 32 bits.
+;   time since the last step = L + H + 5
+.program abc_delay
+.side_set 1
+.wrap_target
+    out pins, 1      side 0
+    out y, 31        side 0
+low:
+    jmp y-- low      side 0
+    mov x, isr       side 1
+high:
+    jmp x-- high     side 1
+.wrap
+
+; Records the time of every rising edge, on the second PIO block.
+; X counts down once every 2 cycles. Each edge also takes 3 uncounted cycles:
+;   time of edge k = 2 * (X at the start - value) + 3 * k
+.program abc_capture
+.wrap_target
+hi:
+    jmp x-- hi2
+hi2:
+    jmp pin hi
+public lo:
+    jmp pin rise
+    jmp x-- lo
+rise:
+    mov isr, x
+    push noblock
+.wrap
+
+.program abc_counter
+.wrap_target
+again:
+    wait 0 pin 0
+    wait 1 pin 0
+    jmp x-- again
+.wrap

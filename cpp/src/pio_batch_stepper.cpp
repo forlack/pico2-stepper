@@ -1,0 +1,404 @@
+#include "pio_batch_stepper.hpp"
+
+#include "config.hpp"
+#include "hardware/clocks.h"
+#include "hardware/dma.h"
+#include "hardware/gpio.h"
+#include "hardware/irq.h"
+#include "hardware/structs/m33.h"
+#include "hardware/sync.h"
+#include "pico/stdlib.h"
+#include "stepper.pio.h"
+
+namespace {
+constexpr uint32_t kPeriodOverhead = 5;  // see stepper.pio
+constexpr uint32_t kFastPeriodOverhead = 3;
+constexpr uint32_t kPacketOverhead = 3;  // the same for both programs
+
+// The timer and DMA interrupts have equal priority, so they cannot interrupt
+// each other. Code outside them only has to mask interrupts.
+class IrqLock {
+public:
+    IrqLock() : state_(save_and_disable_interrupts()) {}
+    ~IrqLock() { restore_interrupts(state_); }
+    IrqLock(const IrqLock&) = delete;
+    IrqLock& operator=(const IrqLock&) = delete;
+private:
+    uint32_t state_;
+};
+
+class CycleTimer {
+public:
+    explicit CycleTimer(CycleStat& stat) : stat_(stat), start_(m33_hw->dwt_cyccnt) {}
+    ~CycleTimer() {
+        const uint32_t cycles = m33_hw->dwt_cyccnt - start_;
+        ++stat_.count;
+        stat_.total += cycles;
+        if (cycles > stat_.max) stat_.max = cycles;
+    }
+    CycleTimer(const CycleTimer&) = delete;
+    CycleTimer& operator=(const CycleTimer&) = delete;
+private:
+    CycleStat& stat_;
+    uint32_t start_;
+};
+
+// In RAM, so it never waits for flash or changes what is in the flash cache.
+void __no_inline_not_in_flash_func(spin_loop)(uint32_t iterations) {
+    asm volatile(
+        ".p2align 2\n"
+        "1: subs %0, %0, #1\n"
+        "bne 1b\n"
+        : "+l"(iterations) : : "cc");
+}
+
+uint32_t us_to_cycles(uint32_t us) { return clock_get_hz(clk_sys) / 1000000 * us; }
+}  // namespace
+
+PioBatchStepper* PioBatchStepper::instance_ = nullptr;
+
+PioBatchStepper::PioBatchStepper()
+    : clock_hz_(clock_get_hz(clk_sys)),
+      high_delay_(us_to_cycles(config::kPulseHighUs) - 2),
+      fixed_cycles_(high_delay_ + kPeriodOverhead),
+      planner_(clock_hz_, kPacketOverhead,
+               us_to_cycles(config::kPulseHighUs + config::kPulseLowUs)) {}
+
+void PioBatchStepper::init_pins_safe() {
+    // Set each level before turning on its output, so EN never drives low.
+    const struct { uint pin; bool level; } pins[] = {
+        {config::kEnablePin, true}, {config::kStepPin, false}, {config::kDirPin, false}};
+    for (const auto& p : pins) {
+        gpio_init(p.pin);
+        gpio_put(p.pin, p.level);
+        gpio_set_dir(p.pin, GPIO_OUT);
+    }
+}
+
+void PioBatchStepper::init() {
+    instance_ = this;
+    m33_hw->demcr |= M33_DEMCR_TRCENA_BITS;  // turn on this core's cycle counter
+    m33_hw->dwt_ctrl |= M33_DWT_CTRL_CYCCNTENA_BITS;
+    sm_ = pio_claim_unused_sm(pio_, true);
+    counter_sm_ = pio_claim_unused_sm(pio_, true);
+    offset_ = pio_add_program(pio_, &step_batch_program);
+    fast_offset_ = pio_add_program(pio_, &step_fast_program);
+    reset_generator();
+    pio_gpio_init(pio_, config::kStepPin);
+
+    const uint counter_offset = pio_add_program(pio_, &edge_counter_program);
+    pio_sm_config counter = edge_counter_program_get_default_config(counter_offset);
+    sm_config_set_in_pins(&counter, config::kStepPin);
+    pio_sm_init(pio_, counter_sm_, counter_offset, &counter);
+    pio_sm_exec(pio_, counter_sm_, pio_encode_mov_not(pio_x, pio_null));
+    pio_sm_set_enabled(pio_, counter_sm_, true);
+
+    dma_ = dma_claim_unused_channel(true);
+    dma_channel_config dma = dma_channel_get_default_config(dma_);
+    channel_config_set_transfer_data_size(&dma, DMA_SIZE_32);
+    channel_config_set_read_increment(&dma, true);
+    channel_config_set_write_increment(&dma, false);
+    channel_config_set_dreq(&dma, pio_get_dreq(pio_, sm_, true));
+    dma_channel_configure(dma_, &dma, &pio_->txf[sm_], nullptr, 0, false);
+    irq_set_exclusive_handler(DMA_IRQ_0, dma_irq);
+    dma_channel_set_irq0_enabled(dma_, true);
+    irq_set_enabled(DMA_IRQ_0, true);
+
+    start_timer();
+}
+
+void PioBatchStepper::start_timer() {
+    // A negative period is measured from start to start, so it does not drift.
+    hard_assert(add_repeating_timer_us(-config::kRefillPeriodUs, timer_callback, this, &timer_));
+}
+
+void PioBatchStepper::reset_generator() {
+    pio_sm_set_enabled(pio_, sm_, false);
+    pio_sm_set_pins_with_mask(pio_, sm_, 0, 1u << config::kStepPin);
+    pio_sm_set_consecutive_pindirs(pio_, sm_, config::kStepPin, 1, true);
+
+    const uint offset = fast_program_ ? fast_offset_ : offset_;
+    pio_sm_config c = fast_program_ ? step_fast_program_get_default_config(offset)
+                                    : step_batch_program_get_default_config(offset);
+    sm_config_set_sideset_pins(&c, config::kStepPin);
+    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_TX);
+    sm_config_set_clkdiv_int_frac(&c, 1, 0);
+    pio_sm_init(pio_, sm_, offset, &c);
+
+    // Restarting clears ISR (which step_fast does not use), so load the pulse width afterwards.
+    pio_sm_put(pio_, sm_, high_delay_);
+    pio_sm_exec(pio_, sm_, pio_encode_pull(false, true));
+    pio_sm_exec(pio_, sm_, pio_encode_mov(pio_isr, pio_osr));
+    pio_sm_set_enabled(pio_, sm_, true);
+}
+
+// Called for every move, so benchmark pulses never carry over to a normal one.
+void PioBatchStepper::configure_pulses(const BenchPulse& bench) {
+    const uint32_t high = bench.period ? bench.period / 2 : us_to_cycles(config::kPulseHighUs);
+    const uint32_t high_delay = bench.fast ? 0 : high - 2;
+    planner_.set_min_period(bench.period ? bench.period
+                            : us_to_cycles(config::kPulseHighUs + config::kPulseLowUs));
+    if (fast_program_ != bench.fast || high_delay_ != high_delay) {
+        fast_program_ = bench.fast;
+        high_delay_ = high_delay;
+        reset_generator();
+    }
+    fixed_cycles_ = bench.fast ? kFastPeriodOverhead : high_delay + kPeriodOverhead;
+    gpio_set_slew_rate(config::kStepPin, bench.fast_pad ? GPIO_SLEW_RATE_FAST : GPIO_SLEW_RATE_SLOW);
+    gpio_set_drive_strength(config::kStepPin, bench.fast_pad ? GPIO_DRIVE_STRENGTH_12MA
+                                                             : GPIO_DRIVE_STRENGTH_4MA);
+}
+
+const char* PioBatchStepper::enable() {
+    if (dry_run_) return "dry run is on";
+    if (!enabled_) {
+        gpio_put(config::kEnablePin, false);
+        sleep_us(config::kEnableDelayUs);
+        enabled_ = true;
+    }
+    return nullptr;
+}
+
+const char* PioBatchStepper::disable() {
+    IrqLock lock;
+    if (moving_) return "moving: use stop or abort first";
+    gpio_put(config::kEnablePin, true);
+    if (enabled_) position_certain_ = false;  // the shaft can now turn freely
+    enabled_ = false;
+    return nullptr;
+}
+
+const char* PioBatchStepper::set_dry_run(bool on) {
+    IrqLock lock;
+    if (moving_) return "moving";
+    if (on && enabled_) return "disable the driver first";
+    // Dry-run pulses do not move the motor, so they make the position wrong.
+    if (on != dry_run_) position_certain_ = false;
+    dry_run_ = on;
+    return nullptr;
+}
+
+const char* PioBatchStepper::move(int32_t steps, const MotionParams& params, uint32_t queue_us,
+                                  const BenchPulse& bench) {
+    {
+        IrqLock lock;
+        if (moving_) return "already moving";
+        if (!enabled_ && !dry_run_) return "driver disabled: send enable, or dry on";
+    }
+    if (steps == 0) return "steps must not be 0";
+    const bool benchmark = bench.period || bench.fast || bench.fast_pad || params.max_batch_steps;
+    if (benchmark && !dry_run_) return "benchmark options need dry on (or set batch_steps 0)";
+    if ((bench.fast || bench.fast_pad) && !bench.period) return "benchmark period is missing";
+    if (bench.period && bench.period < (bench.fast ? kFastPeriodOverhead : kPeriodOverhead)) {
+        return "period is too short";
+    }
+
+    // PIO is idle here, so no queued step can see the new direction.
+    direction_ = steps > 0 ? 1 : -1;
+    gpio_put(config::kDirPin, steps > 0);
+    busy_wait_us_32(config::kDirSetupUs);
+
+    IrqLock lock;
+    configure_pulses(bench);
+    profile_ = {};
+    head_ = tail_ = dma_packets_ = 0;
+    queued_cycles_ = 0;
+    queue_target_cycles_ = static_cast<uint64_t>(clock_hz_ / 1000000) * queue_us;
+    stop_requested_ = stall_armed_ = drain_check_ = finished_event_ = false;
+    result_ = MoveResult::None;
+    emitted_ = 0;
+    elapsed_us_ = 0;
+    start_edges_ = read_edges();
+    planner_.begin(steps > 0 ? static_cast<uint32_t>(steps) : 0u - static_cast<uint32_t>(steps),
+                   params);
+    moving_ = true;
+    // fill() plans the whole first queue (up to about 1 ms) and only then starts
+    // DMA, so take the start time afterwards.
+    fill();
+    start_us_ = time_us_64();
+    return nullptr;
+}
+
+const char* PioBatchStepper::zero() {
+    IrqLock lock;
+    if (moving_) return "moving";
+    position_ = 0;
+    position_certain_ = true;
+    return nullptr;
+}
+
+void PioBatchStepper::stop() {
+    IrqLock lock;
+    if (!moving_ || stop_requested_ || planner_.done()) return;
+    stop_requested_ = true;
+    planner_.decelerate_to_stop();
+}
+
+void PioBatchStepper::abort() {
+    IrqLock lock;
+    if (moving_) halt(MoveResult::Aborted);
+}
+
+bool PioBatchStepper::timer_callback(repeating_timer_t* timer) {
+    static_cast<PioBatchStepper*>(timer->user_data)->tick();
+    return true;
+}
+
+void PioBatchStepper::tick() {
+    if (!moving_) return;
+    CycleTimer timer(profile_.tick);
+    const bool all_sent = planner_.done() && head_ == tail_;
+
+    if (!stall_armed_) {
+        // TXSTALL is still set from being idle. Clear it once data is flowing.
+        if (all_sent || !pio_sm_is_tx_fifo_empty(pio_, sm_)) {
+            clear_stall();
+            stall_armed_ = true;
+        }
+    } else if (!all_sent && stalled()) {
+        halt(MoveResult::Underrun);
+        return;
+    }
+
+    if (all_sent) {
+        if (!pio_sm_is_tx_fifo_empty(pio_, sm_)) return;
+        if (!drain_check_) {
+            // Nothing more can arrive, so a new stall means the last low
+            // period has finished.
+            clear_stall();
+            drain_check_ = true;
+        } else if (stalled()) {
+            const uint32_t edges = read_edges() - start_edges_;
+            finish(edges != planner_.planned_steps() ? MoveResult::CountMismatch
+                   : stop_requested_ ? MoveResult::Stopped : MoveResult::Complete);
+        }
+        return;
+    }
+    fill();
+}
+
+void PioBatchStepper::fill() {
+    Packet packet;
+    // Always keep a full DMA block ready, even when packets are long.
+    while (head_ - tail_ < kRingSize &&
+           (queued_cycles_ < queue_target_cycles_ || head_ - tail_ < kMaxDmaPackets) &&
+           !planner_.done()) {
+        {
+            CycleTimer timer(profile_.plan);
+            planner_.next(packet);
+        }
+        Words& w = ring_[head_ % kRingSize];
+        w = {packet.count - 1, packet.period_cycles - fixed_cycles_};
+        queued_cycles_ += packet_cycles(w);
+        ++head_;
+    }
+    start_dma();
+}
+
+void PioBatchStepper::start_dma() {
+    if (dma_packets_ != 0 || head_ == tail_) return;
+    const uint32_t index = tail_ % kRingSize;
+    uint32_t n = head_ - tail_;
+    if (n > kMaxDmaPackets) n = kMaxDmaPackets;
+    if (n > kRingSize - index) n = kRingSize - index;
+    dma_packets_ = n;
+    __dmb();  // packets must be in RAM before DMA reads them
+    dma_channel_transfer_from_buffer_now(dma_, &ring_[index], n * 2);
+}
+
+void PioBatchStepper::dma_irq() {
+    if (instance_ && dma_channel_get_irq0_status(instance_->dma_)) {
+        CycleTimer timer(instance_->profile_.dma);
+        dma_channel_acknowledge_irq0(instance_->dma_);
+        instance_->on_dma_done();
+    }
+}
+
+void PioBatchStepper::on_dma_done() {
+    for (; dma_packets_ > 0; --dma_packets_, ++tail_) {
+        queued_cycles_ -= packet_cycles(ring_[tail_ % kRingSize]);
+    }
+    if (moving_) start_dma();
+}
+
+uint32_t PioBatchStepper::packet_cycles(const Words& w) const {
+    return (w.count_minus_1 + 1) * (w.low_delay + fixed_cycles_) + kPacketOverhead;
+}
+
+void PioBatchStepper::halt(MoveResult result) {
+    pio_sm_set_enabled(pio_, sm_, false);  // stop pulses before anything else
+    dma_channel_cleanup(dma_);             // also turns off the channel's IRQ
+    // cleanup() clears the enable bit, and the next transfer needs it.
+    hw_set_bits(&dma_hw->ch[dma_].al1_ctrl, DMA_CH0_CTRL_TRIG_EN_BITS);
+    irq_clear(DMA_IRQ_0);
+    dma_channel_set_irq0_enabled(dma_, true);
+    planner_.cancel();
+    head_ = tail_ = dma_packets_ = 0;
+    queued_cycles_ = 0;
+    reset_generator();
+    finish(result);
+}
+
+void PioBatchStepper::finish(MoveResult result) {
+    emitted_ = read_edges() - start_edges_;
+    position_ += static_cast<int64_t>(direction_) * emitted_;
+    // A cut-short pulse may be counted here but missed by the driver.
+    if (result != MoveResult::Complete && result != MoveResult::Stopped) position_certain_ = false;
+    elapsed_us_ = time_us_64() - start_us_;
+    result_ = result;
+    moving_ = false;
+    finished_event_ = true;
+}
+
+void PioBatchStepper::clear_stall() {
+    pio_->fdebug = 1u << (PIO_FDEBUG_TXSTALL_LSB + sm_);
+}
+
+bool PioBatchStepper::stalled() const {
+    return pio_->fdebug & (1u << (PIO_FDEBUG_TXSTALL_LSB + sm_));
+}
+
+uint32_t PioBatchStepper::read_edges() {
+    // Injected instructions borrow a cycle without losing the counter's place.
+    pio_sm_exec(pio_, counter_sm_, pio_encode_mov(pio_isr, pio_x));
+    pio_sm_exec(pio_, counter_sm_, pio_encode_push(false, false));
+    return ~pio_sm_get_blocking(pio_, counter_sm_);
+}
+
+StepperStatus PioBatchStepper::status() {
+    IrqLock lock;
+    const uint32_t emitted = moving_ ? read_edges() - start_edges_ : emitted_;
+    return {enabled_, dry_run_, moving_, position_certain_,
+            position_ + (moving_ ? static_cast<int64_t>(direction_) * emitted : 0),
+            moving_ ? planner_.speed() : 0.0,
+            planner_.planned_steps(), emitted,
+            planner_.planned_cycles() / (clock_hz_ / 1000000),
+            moving_ ? time_us_64() - start_us_ : elapsed_us_,
+            head_ - tail_, result_};
+}
+
+const char* PioBatchStepper::spin(uint32_t iterations, bool timer_off, SpinResult& out) {
+    const StepperStatus before = status();
+    if (!before.dry_run) return "spin needs dry on";
+    if (timer_off && before.moving) return "moving";
+    if (timer_off) cancel_repeating_timer(&timer_);
+    const uint64_t start = time_us_64();
+    spin_loop(iterations);
+    out.elapsed_us = time_us_64() - start;
+    if (timer_off) start_timer();
+    out.moving_start = before.moving;
+    out.moving_end = status().moving;
+    return nullptr;
+}
+
+Profile PioBatchStepper::profile() {
+    IrqLock lock;
+    return profile_;
+}
+
+bool PioBatchStepper::take_finished() {
+    IrqLock lock;
+    const bool event = finished_event_;
+    finished_event_ = false;
+    return event;
+}

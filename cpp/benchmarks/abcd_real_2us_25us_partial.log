@@ -1,0 +1,233 @@
+Idle loop: [999929, 999925, 999928, 999925, 999929] us
+G-code: plotter_output.gcode, first 4096 X/Y moves, median 0.051 mm, run at up to 100 mm/s
+
+1 mm lines, 200 mm/s (1 moves loaded, 479 run)
+mode tol  steps/s  moves/s  pkts/s  load %  isr % isr cyc/step  jitter p99.9/max packing max total p99.9 queue B min buf ms  result
+   A   2   15,567      195     291    1.04   0.01          0.5    0.006/   0.006       2.097       1.840     568      19.05  PASS
+   A   2   15,567      195     291    1.04   0.01          0.5    0.006/   0.006       2.097       1.840     568      19.05  PASS
+   A   2   15,567      195     291    1.04   0.01          0.5    0.006/   0.006       2.097       1.827     568      19.05  PASS
+       planning alone: 3,110 cycles/move look-ahead, 4,081 packing (includes finding the step times it uses), 253.1 per step if every step time is found, 0.0 per step for delays = 0.93% CPU
+  A2   2   15,567      195      96    0.93   0.00          0.1    0.006/   0.006       2.000       1.947     424      19.02  PASS
+  A2   2   15,567      195      96    0.93   0.00          0.1    0.006/   0.006       2.000       1.947     424      19.02  PASS
+  A2   2   15,567      195      96    0.93   0.00          0.1    0.006/   0.006       2.000       1.947     424      19.02  PASS
+       planning alone: 3,110 cycles/move look-ahead, 4,272 packing (includes finding the step times it uses), 253.1 per step if every step time is found, 0.0 per step for delays = 0.96% CPU
+   B   2   15,567      195     211    2.77   0.93         89.4    0.026/   0.026       1.978       1.653     384      19.09  PASS
+   B   2   15,567      195     211    2.77   0.93         89.4    0.026/   0.026       1.978       1.653     384      19.09  PASS
+   B   2   15,567      195     211    2.77   0.93         89.4    0.027/   0.041       1.978       1.653     384      19.09  PASS
+       planning alone: 3,110 cycles/move look-ahead, 3,947 packing (includes finding the step times it uses), 253.1 per step if every step time is found, 0.0 per step for delays = 0.92% CPU
+   C   2   15,567      195     211    1.49   0.01          1.0    0.007/   0.007       1.978       1.653    1728      19.09  PASS
+   C   2   15,567      195     211    1.49   0.01          1.0    0.007/   0.007       1.978       1.653    1728      19.09  PASS
+   C   2   15,567      195     211    1.49   0.01          1.0    0.007/   0.007       1.978       1.653    1728      19.09  PASS
+       planning alone: 3,111 cycles/move look-ahead, 3,946 packing (includes finding the step times it uses), 253.1 per step if every step time is found, 19.99 per step for delays = 1.12% CPU
+   D   2   15,567      195      50    5.57   0.00          0.0    0.027/   0.040       2.005       1.947     144      19.01  PASS
+   D   2   15,567      195      50    5.57   0.00          0.0    0.026/   0.026       2.005       1.947     144      19.01  PASS
+   D   2   15,567      195      50    5.57   0.00          0.0    0.027/   0.040       2.005       1.947     144      19.01  PASS
+       planning alone: 3,111 cycles/move look-ahead, 28,586 packing (includes finding the step times it uses), 253.1 per step if every step time is found, 0.0 per step for delays = 4.11% CPU
+   A  25   15,567      195     225    1.04   0.01          0.5    0.006/   0.006      25.223      22.080     168      19.06  PASS
+       planning alone: 3,110 cycles/move look-ahead, 2,743 packing (includes finding the step times it uses), 253.1 per step if every step time is found, 0.0 per step for delays = 0.76% CPU
+  A2  25   15,567      195      50    0.94   0.00          0.1    0.006/   0.006      24.999      24.133      96      19.06  PASS
+       planning alone: 3,110 cycles/move look-ahead, 2,865 packing (includes finding the step times it uses), 253.1 per step if every step time is found, 0.0 per step for delays = 0.78% CPU
+   B  25   15,567      195     203    2.77   0.93         89.3    0.027/   0.033      22.910      13.987     288      19.02  PASS
+       planning alone: 3,110 cycles/move look-ahead, 3,644 packing (includes finding the step times it uses), 253.1 per step if every step time is found, 0.0 per step for delays = 0.88% CPU
+   C  25   15,567      195     203    1.49   0.01          1.0    0.007/   0.007      22.910      13.987    1736      19.02  PASS
+       planning alone: 3,110 cycles/move look-ahead, 3,644 packing (includes finding the step times it uses), 253.1 per step if every step time is found, 19.99 per step for delays = 1.08% CPU
+   D  25   15,567      195      39    5.62   0.00          0.0    0.027/   0.053      24.973      24.573      84      19.07  PASS
+       planning alone: 3,111 cycles/move look-ahead, 28,790 packing (includes finding the step times it uses), 253.1 per step if every step time is found, 0.0 per step for delays = 4.14% CPU
+Saved cpp/benchmarks/abcd_real.csv
+
+0.5 mm lines, 200 mm/s (1 moves loaded, 918 run)
+mode tol  steps/s  moves/s  pkts/s  load %  isr % isr cyc/step  jitter p99.9/max packing max total p99.9 queue B min buf ms  result
+   A   2   15,548      389     484    1.79   0.01          0.6    0.006/   0.006       2.097       1.787     568      19.05  PASS
+   A   2   15,548      389     484    1.79   0.01          0.6    0.006/   0.006       2.097       1.787     568      19.05  PASS
+   A   2   15,548      389     484    1.79   0.01          0.6    0.006/   0.006       2.097       1.787     568      19.05  PASS
+       planning alone: 3,167 cycles/move look-ahead, 3,066 packing (includes finding the step times it uses), 253.5 per step if every step time is found, 0.0 per step for delays = 1.61% CPU
+  A2   2   15,548      389      98    1.55   0.00          0.1    0.006/   0.006       2.000       1.987     424      19.01  PASS
+  A2   2   15,548      389      98    1.55   0.00          0.1    0.006/   0.006       2.000       1.987     424      19.01  PASS
+  A2   2   15,548      389      98    1.55   0.00          0.1    0.006/   0.006       2.000       1.987     424      19.01  PASS
+       planning alone: 3,167 cycles/move look-ahead, 2,790 packing (includes finding the step times it uses), 253.5 per step if every step time is found, 0.0 per step for delays = 1.54% CPU
+   B   2   15,548      389     405    3.70   0.93         89.7    0.026/   0.026       1.978       1.187     480      19.05  PASS
+   B   2   15,548      389     405    3.70   0.93         89.7    0.027/   0.033       1.978       1.173     480      19.05  PASS
+   B   2   15,548      389     405    3.70   0.93         89.7    0.027/   0.033       1.978       1.173     480      19.05  PASS
+       planning alone: 3,167 cycles/move look-ahead, 3,676 packing (includes finding the step times it uses), 253.5 per step if every step time is found, 0.0 per step for delays = 1.77% CPU
+   C   2   15,548      389     405    2.43   0.01          1.0    0.007/   0.007       1.978       1.200    1600      19.05  PASS
+   C   2   15,548      389     405    2.43   0.01          1.0    0.007/   0.007       1.978       1.200    1600      19.05  PASS
+   C   2   15,548      389     405    2.43   0.01          1.0    0.007/   0.007       1.978       1.200    1600      19.05  PASS
+       planning alone: 3,168 cycles/move look-ahead, 3,675 packing (includes finding the step times it uses), 253.5 per step if every step time is found, 19.97 per step for delays = 1.98% CPU
+   D   2   15,548      389      50    5.97   0.00          0.0    0.027/   0.040       2.005       1.947     144      19.01  PASS
+   D   2   15,548      389      50    5.97   0.00          0.0    0.026/   0.026       2.005       1.947     144      19.01  PASS
+   D   2   15,548      389      50    5.97   0.00          0.0    0.027/   0.040       2.005       1.947     144      19.01  PASS
+       planning alone: 3,168 cycles/move look-ahead, 14,308 packing (includes finding the step times it uses), 253.5 per step if every step time is found, 0.0 per step for delays = 4.53% CPU
+   A  25   15,548      389     417    1.79   0.01          0.6    0.006/   0.006      25.723      20.933     168      19.05  PASS
+       planning alone: 3,168 cycles/move look-ahead, 2,385 packing (includes finding the step times it uses), 253.5 per step if every step time is found, 0.0 per step for delays = 1.44% CPU
+  A2  25   15,548      389      50    1.55   0.00          0.1    0.006/   0.006      24.999      24.480      96      19.10  PASS
+       planning alone: 3,168 cycles/move look-ahead, 2,077 packing (includes finding the step times it uses), 253.5 per step if every step time is found, 0.0 per step for delays = 1.36% CPU
+   B  25   15,548      389     398    3.70   0.93         89.7    0.026/   0.026      22.910      11.413     480      19.05  PASS
+       planning alone: 3,167 cycles/move look-ahead, 3,556 packing (includes finding the step times it uses), 253.5 per step if every step time is found, 0.0 per step for delays = 1.74% CPU
+   C  25   15,548      389     398    2.43   0.01          1.0    0.007/   0.007      22.910      11.400    1608      19.05  PASS
+       planning alone: 3,167 cycles/move look-ahead, 3,555 packing (includes finding the step times it uses), 253.5 per step if every step time is found, 19.97 per step for delays = 1.95% CPU
+   D  25   15,548      389      40    6.02   0.00          0.0    0.027/   0.053      24.972      24.560      84      19.07  PASS
+       planning alone: 3,167 cycles/move look-ahead, 14,404 packing (includes finding the step times it uses), 253.5 per step if every step time is found, 0.0 per step for delays = 4.55% CPU
+Saved cpp/benchmarks/abcd_real.csv
+
+0.2 mm lines, 200 mm/s (1 moves loaded, 2045 run)
+mode tol  steps/s  moves/s  pkts/s  load %  isr % isr cyc/step  jitter p99.9/max packing max total p99.9 queue B min buf ms  result
+   A   2   15,495      968   1,060    3.99   0.00          0.3    0.006/   0.006       2.115       1.773     608      19.05  PASS
+   A   2   15,495      968   1,060    3.99   0.00          0.3    0.006/   0.006       2.115       1.773     608      19.05  PASS
+   A   2   15,495      968   1,060    3.99   0.00          0.3    0.006/   0.006       2.115       1.773     608      19.05  PASS
+       planning alone: 3,194 cycles/move look-ahead, 2,456 packing (includes finding the step times it uses), 254.6 per step if every step time is found, 0.0 per step for delays = 3.65% CPU
+  A2   2   15,495      968     106    3.32   0.00          0.1    0.006/   0.006       2.000       1.987     416      19.01  PASS
+  A2   2   15,495      968     106    3.32   0.00          0.1    0.006/   0.006       2.000       1.987     416      19.01  PASS
+  A2   2   15,495      968     106    3.32   0.00          0.1    0.006/   0.006       2.000       1.987     416      19.01  PASS
+       planning alone: 3,194 cycles/move look-ahead, 1,872 packing (includes finding the step times it uses), 254.6 per step if every step time is found, 0.0 per step for delays = 3.27% CPU
+   B   2   15,495      968     981    6.44   0.94         90.6    0.026/   0.026       1.978       0.733     896      19.00  PASS
+   B   2   15,495      968     981    6.44   0.94         90.6    0.027/   0.034       1.978       0.747     896      19.00  PASS
+   B   2   15,495      968     981    6.44   0.94         90.6    0.027/   0.034       1.978       0.747     896      19.00  PASS
+       planning alone: 3,194 cycles/move look-ahead, 3,521 packing (includes finding the step times it uses), 254.6 per step if every step time is found, 0.0 per step for delays = 4.33% CPU
+   C   2   15,495      968     981    5.19   0.01          1.0    0.007/   0.007       1.978       0.720    1472      19.00  PASS
+   C   2   15,495      968     981    5.19   0.01          1.0    0.007/   0.007       1.978       0.720    1472      19.00  PASS
+   C   2   15,495      968     981    5.19   0.01          1.0    0.007/   0.007       1.978       0.720    1472      19.00  PASS
+       planning alone: 3,194 cycles/move look-ahead, 3,521 packing (includes finding the step times it uses), 254.6 per step if every step time is found, 19.94 per step for delays = 4.54% CPU
+   D   2   15,495      968      53    7.31   0.00          0.0    0.027/   0.027       2.005       1.947     144      19.01  PASS
+   D   2   15,495      968      53    7.31   0.00          0.0    0.027/   0.040       2.005       1.947     144      19.01  PASS
+   D   2   15,495      968      53    7.31   0.00          0.0    0.027/   0.040       2.005       1.947     144      19.01  PASS
+       planning alone: 3,194 cycles/move look-ahead, 5,740 packing (includes finding the step times it uses), 254.6 per step if every step time is found, 0.0 per step for delays = 5.77% CPU
+   A  25   15,495      968     991    3.99   0.00          0.3    0.006/   0.006      26.295      17.507     304      19.00  PASS
+       planning alone: 3,194 cycles/move look-ahead, 2,183 packing (includes finding the step times it uses), 254.6 per step if every step time is found, 0.0 per step for delays = 3.47% CPU
+  A2  25   15,495      968      53    3.33   0.00          0.1    0.006/   0.006      24.999      23.973      96      19.01  PASS
+       planning alone: 3,194 cycles/move look-ahead, 1,552 packing (includes finding the step times it uses), 254.6 per step if every step time is found, 0.0 per step for delays = 3.06% CPU
+   B  25   15,495      968     978    6.44   0.94         90.6    0.026/   0.026      13.489       1.987     896      19.00  PASS
+       planning alone: 3,194 cycles/move look-ahead, 3,498 packing (includes finding the step times it uses), 254.6 per step if every step time is found, 0.0 per step for delays = 4.32% CPU
+   C  25   15,495      968     978    5.19   0.01          1.0    0.007/   0.007      13.489       1.987    1480      19.00  PASS
+       planning alone: 3,194 cycles/move look-ahead, 3,498 packing (includes finding the step times it uses), 254.6 per step if every step time is found, 19.94 per step for delays = 4.53% CPU
+   D  25   15,495      968      41    7.36   0.00          0.0    0.027/   0.053      24.973      24.613      84      19.07  PASS
+       planning alone: 3,194 cycles/move look-ahead, 5,774 packing (includes finding the step times it uses), 254.6 per step if every step time is found, 0.0 per step for delays = 5.79% CPU
+Saved cpp/benchmarks/abcd_real.csv
+
+0.1 mm lines, 200 mm/s (1 moves loaded, 3462 run)
+mode tol  steps/s  moves/s  pkts/s  load %  isr % isr cyc/step  jitter p99.9/max packing max total p99.9 queue B min buf ms  result
+   A   2   15,407    1,926   1,995    7.60   0.00          0.3    0.005/   0.005       2.122       1.733     568      19.05  PASS
+   A   2   15,407    1,926   1,995    7.60   0.00          0.3    0.005/   0.005       2.122       1.733     568      19.05  PASS
+   A   2   15,407    1,926   1,995    7.60   0.00          0.3    0.005/   0.005       2.122       1.720     568      19.05  PASS
+       planning alone: 3,210 cycles/move look-ahead, 2,227 packing (includes finding the step times it uses), 256.4 per step if every step time is found, 0.0 per step for delays = 6.98% CPU
+  A2   2   15,407    1,926     120    6.33   0.00          0.1    0.006/   0.006       2.000       2.000     424      19.02  PASS
+  A2   2   15,407    1,926     120    6.33   0.00          0.1    0.006/   0.006       2.000       2.000     424      19.02  PASS
+  A2   2   15,407    1,926     120    6.33   0.00          0.1    0.006/   0.006       2.000       2.000     424      19.02  PASS
+       planning alone: 3,210 cycles/move look-ahead, 1,602 packing (includes finding the step times it uses), 256.4 per step if every step time is found, 0.0 per step for delays = 6.18% CPU
+   B   2   15,407    1,926   1,933   10.98   0.95         92.3    0.027/   0.034       1.978       0.280    1376      19.00  PASS
+   B   2   15,407    1,926   1,933   10.98   0.95         92.3    0.027/   0.027       1.978       0.280    1376      19.00  PASS
+   B   2   15,407    1,926   1,933   10.98   0.95         92.3    0.026/   0.026       1.978       0.280    1376      19.00  PASS
+       planning alone: 3,210 cycles/move look-ahead, 3,483 packing (includes finding the step times it uses), 256.4 per step if every step time is found, 0.0 per step for delays = 8.59% CPU
+   C   2   15,407    1,926   1,933    9.74   0.01          1.0    0.006/   0.006       1.978       0.280    1472      19.00  PASS
+   C   2   15,407    1,926   1,933    9.74   0.01          1.0    0.006/   0.006       1.978       0.280    1472      19.00  PASS
+   C   2   15,407    1,926   1,933    9.74   0.01          1.0    0.006/   0.006       1.978       0.280    1472      19.00  PASS
+       planning alone: 3,211 cycles/move look-ahead, 3,483 packing (includes finding the step times it uses), 256.4 per step if every step time is found, 19.87 per step for delays = 8.80% CPU
+   D   2   15,407    1,926      57    9.39   0.00          0.0    0.027/   0.040       2.005       1.960     144      19.01  PASS
+   D   2   15,407    1,926      57    9.39   0.00          0.0    0.026/   0.026       2.005       1.960     144      19.01  PASS
+   D   2   15,407    1,926      57    9.39   0.00          0.0    0.027/   0.040       2.005       1.960     144      19.01  PASS
+       planning alone: 3,211 cycles/move look-ahead, 2,884 packing (includes finding the step times it uses), 256.4 per step if every step time is found, 0.0 per step for delays = 7.83% CPU
+   A  25   15,407    1,926   1,941    7.60   0.00          0.3    0.005/   0.005      21.921      12.600     536      19.00  PASS
+       planning alone: 3,211 cycles/move look-ahead, 2,137 packing (includes finding the step times it uses), 256.4 per step if every step time is found, 0.0 per step for delays = 6.87% CPU
+  A2  25   15,407    1,926      56    6.18   0.00          0.1    0.006/   0.006      24.999      24.373      88      19.03  PASS
+       planning alone: 3,210 cycles/move look-ahead, 1,386 packing (includes finding the step times it uses), 256.4 per step if every step time is found, 0.0 per step for delays = 5.90% CPU
+   B  25   15,407    1,926   1,931   10.98   0.95         92.3    0.027/   0.040      12.116       0.480    1376      19.00  PASS
+       planning alone: 3,210 cycles/move look-ahead, 3,476 packing (includes finding the step times it uses), 256.4 per step if every step time is found, 0.0 per step for delays = 8.59% CPU
+   C  25   15,407    1,926   1,931    9.74   0.01          1.0    0.006/   0.006      12.116       0.480    1472      19.00  PASS
+       planning alone: 3,211 cycles/move look-ahead, 3,476 packing (includes finding the step times it uses), 256.4 per step if every step time is found, 19.87 per step for delays = 8.79% CPU
+   D  25   15,407    1,926      42    9.48   0.00          0.0    0.027/   0.053      24.991      24.760      84      19.07  PASS
+       planning alone: 3,210 cycles/move look-ahead, 2,905 packing (includes finding the step times it uses), 256.4 per step if every step time is found, 0.0 per step for delays = 7.85% CPU
+Saved cpp/benchmarks/abcd_real.csv
+
+circle r10, 0.2 mm, 100 mm/s (314 moves loaded, 1186 run)
+mode tol  steps/s  moves/s  pkts/s  load %  isr % isr cyc/step  jitter p99.9/max packing max total p99.9 queue B min buf ms  result
+   A   2    5,043      493     904    2.72   0.00          1.1    0.003/   0.003       1.998       1.973     488      19.00  PASS
+   A   2    5,043      493     904    2.72   0.00          1.1    0.003/   0.003       1.998       1.973     488      19.00  PASS
+   A   2    5,043      493     904    2.72   0.00          1.1    0.003/   0.003       1.998       1.987     488      19.00  PASS
+       planning alone: 3,434 cycles/move look-ahead, 3,612 packing (includes finding the step times it uses), 250.3 per step if every step time is found, 0.0 per step for delays = 2.31% CPU
+  A2   2    5,043      493     547    3.53   0.01          1.3    0.003/   0.003       2.000       2.003     352      19.00  PASS
+  A2   2    5,043      493     547    3.53   0.01          1.3    0.003/   0.003       2.000       2.003     352      19.00  PASS
+  A2   2    5,043      493     547    3.53   0.01          1.3    0.003/   0.003       2.000       2.003     352      19.00  PASS
+       planning alone: 3,434 cycles/move look-ahead, 6,077 packing (includes finding the step times it uses), 250.3 per step if every step time is found, 0.0 per step for delays = 3.12% CPU
+   B   2    5,043      493     485    3.07   0.31         91.5    0.027/   0.037       1.488       0.773     448      19.00  PASS
+   B   2    5,043      493     485    3.07   0.31         91.5    0.027/   0.037       1.488       0.773     448      19.00  PASS
+   B   2    5,043      493     485    3.07   0.31         91.5    0.037/   0.037       1.488       0.773     448      19.00  PASS
+       planning alone: 3,434 cycles/move look-ahead, 3,154 packing (includes finding the step times it uses), 250.3 per step if every step time is found, 0.0 per step for delays = 2.16% CPU
+   C   2    5,043      493     485    2.68   0.00          1.3    0.003/   0.003       1.488       0.787     888      19.00  PASS
+   C   2    5,043      493     485    2.68   0.00          1.3    0.003/   0.003       1.488       0.773     888      19.00  PASS
+   C   2    5,043      493     485    2.68   0.00          1.3    0.003/   0.003       1.488       0.773     888      19.00  PASS
+       planning alone: 3,434 cycles/move look-ahead, 3,154 packing (includes finding the step times it uses), 250.3 per step if every step time is found, 19.9 per step for delays = 2.23% CPU
+   D   2    5,043      493     503    4.67   0.00          0.0    0.027/   0.056       2.006       2.010     216      19.00  PASS
+   D   2    5,043      493     503    4.67   0.00          0.0    0.027/   0.050       2.006       2.010     216      19.00  PASS
+   D   2    5,043      493     503    4.67   0.00          0.0    0.027/   0.050       2.006       2.010     216      19.00  PASS
+       planning alone: 3,433 cycles/move look-ahead, 8,393 packing (includes finding the step times it uses), 250.4 per step if every step time is found, 0.0 per step for delays = 3.89% CPU
+   A  25    5,043      493     514    2.22   0.00          1.3    0.004/   0.004      22.560      22.453     160      19.00  PASS
+       planning alone: 3,433 cycles/move look-ahead, 2,078 packing (includes finding the step times it uses), 250.4 per step if every step time is found, 0.0 per step for delays = 1.81% CPU
+  A2  25    5,043      493     214    2.52   0.00          1.3    0.003/   0.003      25.000      25.003      88      19.01  PASS
+       planning alone: 3,433 cycles/move look-ahead, 3,092 packing (includes finding the step times it uses), 250.4 per step if every step time is found, 0.0 per step for delays = 2.14% CPU
+   B  25    5,043      493     484    3.07   0.31         91.5    0.037/   0.037      14.421       4.000     448      19.00  PASS
+       planning alone: 3,433 cycles/move look-ahead, 3,131 packing (includes finding the step times it uses), 250.4 per step if every step time is found, 0.0 per step for delays = 2.16% CPU
+   C  25    5,043      493     484    2.68   0.00          1.3    0.003/   0.003      14.421       3.987     888      19.00  PASS
+       planning alone: 3,434 cycles/move look-ahead, 3,131 packing (includes finding the step times it uses), 250.3 per step if every step time is found, 19.9 per step for delays = 2.22% CPU
+   D  25    5,043      493     118    3.97   0.00          0.0    0.027/   0.050      25.006      24.987      84      19.00  PASS
+       planning alone: 3,433 cycles/move look-ahead, 6,373 packing (includes finding the step times it uses), 250.4 per step if every step time is found, 0.0 per step for delays = 3.22% CPU
+Saved cpp/benchmarks/abcd_real.csv
+
+circle r2, 0.1 mm, 50 mm/s (126 moves loaded, 1220 run)
+mode tol  steps/s  moves/s  pkts/s  load %  isr % isr cyc/step  jitter p99.9/max packing max total p99.9 queue B min buf ms  result
+   A   2    2,520      498   1,029    2.87   0.00          1.9    0.003/   0.003       1.977       1.980     392      19.00  PASS
+   A   2    2,520      498   1,029    2.87   0.00          1.9    0.003/   0.003       1.977       1.980     392      19.00  PASS
+   A   2    2,520      498   1,029    2.87   0.00          1.9    0.003/   0.003       1.977       1.980     392      19.00  PASS
+       planning alone: 3,434 cycles/move look-ahead, 3,743 packing (includes finding the step times it uses), 249.8 per step if every step time is found, 0.0 per step for delays = 2.38% CPU
+  A2   2    2,520      498     603    3.26   0.00          2.7    0.003/   0.003       2.000       2.003     280      19.00  PASS
+  A2   2    2,520      498     603    3.26   0.00          2.7    0.003/   0.003       2.000       2.003     280      19.00  PASS
+  A2   2    2,520      498     603    3.26   0.00          2.7    0.003/   0.003       2.000       2.003     280      19.00  PASS
+       planning alone: 3,435 cycles/move look-ahead, 5,108 packing (includes finding the step times it uses), 249.7 per step if every step time is found, 0.0 per step for delays = 2.84% CPU
+   B   2    2,520      498     484    2.72   0.16         94.0    0.027/   0.037       1.599       0.027     448      19.00  PASS
+   B   2    2,520      498     484    2.72   0.16         94.0    0.027/   0.030       1.599       0.027     448      19.00  PASS
+   B   2    2,520      498     484    2.72   0.16         94.0    0.027/   0.037       1.599       0.027     448      19.00  PASS
+       planning alone: 3,435 cycles/move look-ahead, 2,719 packing (includes finding the step times it uses), 249.7 per step if every step time is found, 0.0 per step for delays = 2.04% CPU
+   C   2    2,520      498     484    2.54   0.00          2.4    0.003/   0.003       1.599       0.013     556      19.00  PASS
+   C   2    2,520      498     484    2.54   0.00          2.4    0.003/   0.003       1.599       0.013     556      19.00  PASS
+   C   2    2,520      498     484    2.54   0.00          2.4    0.003/   0.003       1.599       0.013     556      19.00  PASS
+       planning alone: 3,435 cycles/move look-ahead, 2,719 packing (includes finding the step times it uses), 249.7 per step if every step time is found, 19.8 per step for delays = 2.08% CPU
+   D   2    2,520      498     548    3.41   0.00          0.0    0.037/   0.037       2.001       2.005     192      19.00  PASS
+   D   2    2,520      498     548    3.41   0.00          0.0    0.027/   0.036       2.001       2.005     192      19.00  PASS
+   D   2    2,520      498     548    3.41   0.00          0.0    0.027/   0.030       2.001       2.005     192      19.00  PASS
+       planning alone: 3,435 cycles/move look-ahead, 5,065 packing (includes finding the step times it uses), 249.7 per step if every step time is found, 0.0 per step for delays = 2.82% CPU
+   A  25    2,520      498     566    2.26   0.00          2.4    0.003/   0.003      23.620      23.623     160      19.00  PASS
+       planning alone: 3,434 cycles/move look-ahead, 2,041 packing (includes finding the step times it uses), 249.8 per step if every step time is found, 0.0 per step for delays = 1.82% CPU
+  A2  25    2,520      498     320    2.60   0.01          3.0    0.003/   0.003      25.000      25.003      96      19.00  PASS
+       planning alone: 3,434 cycles/move look-ahead, 3,176 packing (includes finding the step times it uses), 249.8 per step if every step time is found, 0.0 per step for delays = 2.19% CPU
+   B  25    2,520      498     484    2.72   0.16         94.0    0.027/   0.030      23.428       0.040     448      19.00  PASS
+       planning alone: 3,434 cycles/move look-ahead, 2,713 packing (includes finding the step times it uses), 249.9 per step if every step time is found, 0.0 per step for delays = 2.04% CPU
+   C  25    2,520      498     484    2.54   0.00          2.4    0.003/   0.003      23.428       0.013     556      19.00  PASS
+       planning alone: 3,434 cycles/move look-ahead, 2,713 packing (includes finding the step times it uses), 249.8 per step if every step time is found, 19.8 per step for delays = 2.07% CPU
+   D  25    2,520      498     211    3.14   0.00          0.0    0.036/   0.036      24.992      24.996     108      19.00  PASS
+       planning alone: 3,434 cycles/move look-ahead, 4,360 packing (includes finding the step times it uses), 249.8 per step if every step time is found, 0.0 per step for delays = 2.59% CPU
+Saved cpp/benchmarks/abcd_real.csv
+
+1 mm reversals (2 moves loaded, 300 run)
+mode tol  steps/s  moves/s  pkts/s  load %  isr % isr cyc/step  jitter p99.9/max packing max total p99.9 queue B min buf ms  result
+   A   2    2,191       27   1,972    3.50   0.00          2.2    0.003/   0.003       1.940       1.943     560      19.00  PASS
+   A   2    2,191       27   1,972    3.50   0.00          2.2    0.003/   0.003       1.940       1.943     560      19.00  PASS
+   A   2    2,191       27   1,972    3.50   0.00          2.2    0.003/   0.003       1.940       1.943     560      19.00  PASS
+       planning alone: 3,355 cycles/move look-ahead, 158,247 packing (includes finding the step times it uses), 463.2 per step if every step time is found, 0.0 per step for delays = 2.95% CPU
+  A2   2    2,191       27   1,671    5.14   0.00          2.0    0.003/   0.003       2.000       2.003     472      19.00  PASS
+  A2   2    2,191       27   1,671    5.14   0.00          2.0    0.003/   0.003       2.000       2.003     472      19.00  PASS
+  A2   2    2,191       27   1,671    5.14   0.00          2.0    0.003/   0.003       2.000       2.003     472      19.00  PASS
+       planning alone: 3,358 cycles/move look-ahead, 250,169 packing (includes finding the step times it uses), 463.2 per step if every step time is found, 0.0 per step for delays = 4.63% CPU
+   B   2    2,191       27     520    2.74   0.14         95.2    0.027/   0.037       1.984       1.987     384      19.00  PASS
+   B   2    2,191       27     520    2.74   0.14         95.2    0.027/   0.037       1.984       1.987     384      19.00  PASS
+   B   2    2,191       27     520    2.74   0.14         95.2    0.027/   0.037       1.984       1.987     384      19.00  PASS
+       planning alone: 3,358 cycles/move look-ahead, 113,913 packing (includes finding the step times it uses), 463.2 per step if every step time is found, 0.0 per step for delays = 2.14% CPU
+   C   2    2,191       27     520    2.59   0.00          2.1    0.003/   0.003       1.984       1.987     304      19.00  PASS
+   C   2    2,191       27     520    2.59   0.00          2.1    0.003/   0.003       1.984       1.987     304      19.00  PASS
+   C   2    2,191       27     520    2.59   0.00          2.1    0.003/   0.003       1.984       1.987     304      19.00  PASS
+       planning alone: 3,358 cycles/move look-ahead, 113,913 packing (includes finding the step times it uses), 463.2 per step if every step time is found, 19.76 per step for delays = 2.17% CPU
+   D   2    2,191       27     575    2.71   0.00          0.0    0.027/   0.050       2.006       2.009     156      19.00  PASS
+   D   2    2,191       27     575    2.71   0.00          0.0    0.027/   0.056       2.006       2.013     156      19.00  PASS
+   D   2    2,191       27     575    2.71   0.00          0.0    0.027/   0.056       2.006       2.009     156      19.00  PASS
+       planning alone: 3,356 cycles/move look-ahead, 114,327 packing (includes finding the step times it uses), 463.2 per step if every step time is found, 0.0 per step for delays = 2.15% CPU
+   A  25    2,191       27     849    2.51   0.00          2.1    0.003/   0.003      25.356      25.359     208      19.00  PASS
+       planning alone: 3,356 cycles/move look-ahead, 110,452 packing (includes finding the step times it uses), 463.2 per step if every step time is found, 0.0 per step for delays = 2.08% CPU
+  A2  25    2,191       27     630    3.14   0.00          2.5    0.003/   0.003      25.000      25.003     136      19.00  PASS
+       planning alone: 3,355 cycles/move look-ahead, 146,642 packing (includes finding the step times it uses), 463.2 per step if every step time is found, 0.0 per step for delays = 2.74% CPU

@@ -1,0 +1,48 @@
+.pio_version 0
+
+; One packet = two words: (step count - 1), then low delay L.
+; ISR is preloaded with high delay H.
+;   high time       = H + 2 cycles
+;   step period     = H + L + 5 cycles
+;   packet overhead = 3 cycles, added to the low time before the first step
+; An empty FIFO stalls the first pull with STEP low.
+.program step_batch
+.side_set 1
+.wrap_target
+    pull block       side 0
+    mov x, osr       side 0
+    pull block       side 0
+step:
+    mov y, isr       side 1
+high:
+    jmp y-- high     side 1
+    mov y, osr       side 0
+low:
+    jmp y-- low      side 0
+    jmp x-- step     side 0
+.wrap
+
+; BENCHMARK ONLY: shortest loop whose period can still change between packets.
+; Uses the same packets and has the same 3-cycle packet overhead.
+;   high time = 1 cycle, step period = L + 3 cycles
+.program step_fast
+.side_set 1
+.wrap_target
+    pull block       side 0
+    mov x, osr       side 0
+    pull block       side 0
+step:
+    mov y, osr       side 1
+low:
+    jmp y-- low      side 0
+    jmp x-- step     side 0
+.wrap
+
+; Counts rising edges on the real STEP pin. X counts down from 0xffffffff.
+.program edge_counter
+.wrap_target
+again:
+    wait 0 pin 0
+    wait 1 pin 0
+    jmp x-- again    ; both outcomes return to the top
+.wrap

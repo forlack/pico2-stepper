@@ -1,0 +1,142 @@
+# Pico 2 stepper: batch PIO
+
+New here? Read `../HANDOFF.md` first.
+
+    planner -> packets -> RAM ring -> DMA -> PIO -> STEP pin
+
+A 1 ms timer keeps the packet queue full. A second PIO state machine counts
+the edges on the real STEP pin. All distances are **microsteps**.
+
+## Wiring (motor power OFF)
+
+| Driver | Pico 2 | Physical pin |
+|---|---|---|
+| G (logic ground) | GND | 38 |
+| V (logic supply, 3.3 V) | 3V3 OUT | 36 |
+| EN | GP2 | 4 |
+| STEP | GP3 | 5 |
+| DIR | GP4 | 6 |
+
+- Never connect motor power to V or the Pico. If V is an output on your driver
+  board, do not connect it to 3V3 OUT.
+- Motor supply ground and logic ground must be connected.
+- Add a 10k resistor from EN to 3.3 V. The firmware cannot hold EN high during
+  reset or in BOOTSEL, so without it the driver can turn on.
+- On a bare A4988 module, connect RESET to SLEEP.
+- Never plug in or unplug the motor while the driver is powered.
+
+Pins and pulse timing are in `src/config.hpp`.
+
+## Microstep switches
+
+**On this driver board, the DIP switch is fitted backwards.** Follow the board's
+silkscreen, not the numbers on the switch: switch 3 = MS1, 2 = MS2, 1 = MS3.
+Turn motor power off before changing them, then set the dashboard to match.
+
+A4988 settings (the chip marking hasn't been checked; a DRV8825 differs above 1/8):
+
+| Microstepping | MS1 (switch 3) | MS2 (switch 2) | MS3 (switch 1) |
+|---|---|---|---|
+| Full step | off | off | off |
+| 1/2 | ON | off | off |
+| 1/4 | off | ON | off |
+| 1/8 | ON | ON | off |
+| 1/16 | ON | ON | ON |
+
+After a change, test one slow turn (60 RPM). If it isn't exactly one turn, the
+switches and dashboard don't match.
+
+## Build
+
+    ./build.sh          # build
+    ./build.sh test     # planner tests on this computer
+    ./build.sh flash    # build and flash. Turn motor power off first
+    python3 tests/hardware_test.py   # dry run. Turn motor power off first
+
+## Step-rate benchmark
+
+**Turn motor power off and unplug the STEP wire from the Pico first.** Pulses
+are far too fast for a driver. The driver stays disabled.
+
+    python3 tests/bench_rate.py --step-wire-unplugged
+
+Results go to `benchmarks/pio_rate.csv`. One pulse is one step.
+
+CPU load, batches per second and the 50M test (same setup, a few minutes each):
+
+    python3 tests/bench_system.py --step-wire-unplugged cpu
+    python3 tests/bench_system.py --step-wire-unplugged batches
+    python3 tests/bench_system.py --step-wire-unplugged fast
+
+These save `pio_cpu.csv`, `pio_batches.csv` and `pio_fast.csv`. Their benchmark
+options only work with `dry on`.
+
+## A/B/C short-move benchmark
+
+`abc/` is **separate firmware** that cannot turn the driver on. Turn motor power off,
+then, from `abc/`:
+
+    ./build.sh test     # PC tests
+    ./build.sh flash    # replaces the motor firmware
+    python3 bench_abc.py quick --gcode FILE.gcode --step-wire-unplugged   # main test, 5 minutes
+    python3 bench_abc.py check
+    python3 bench_abc.py real --gcode FILE.gcode
+    python3 bench_abc.py limits
+    python3 bench_abc.py single --step-wire-unplugged
+    python3 bench_abc.py short --step-wire-unplugged
+    ../build.sh flash   # put the motor firmware back
+
+`single` and `short` send pulses far too fast for a driver, so **unplug the STEP
+wire too**.
+
+The latest results (A, A2 and D) are in `benchmarks/RESULTS_A2.md`. Earlier ones are
+in `benchmarks/RESULTS_ABC.md`.
+
+## Control
+
+`batch_us` can be 500 to 100000. Batches over 20000 are for experiments: speed
+changes are coarse, moves can end abruptly, and `stop` responds slowly.
+
+### Dashboard
+
+    python3 dashboard.py               # --scale 1.5 makes it bigger
+    python3 tests/dashboard_test.py    # uses a simulated Pico
+
+Only one program can use the port, so exit miniterm first (Ctrl+]). Closing or
+disconnecting the dashboard stops the motor and turns the driver off. If the
+dashboard crashes or USB is unplugged, a running move can continue.
+
+Speeds are in RPM and acceleration is in RPM/s. The dashboard converts them to
+the microsteps/s the Pico uses, so they stay the same when microstepping changes.
+The Pico's 150,000 microsteps/s limit is 11,250 RPM at 1/4 and 2,812.5 at 1/16.
+
+Set **Microstepping** to match the driver's switches (it cannot change them).
+Turn the driver off to change it. The choice is saved in
+`~/.config/stepper-dashboard.json`. After a Pico restart, speeds return to the
+firmware defaults, which are in microsteps/s, so check the RPM before moving.
+
+The dashboard estimates each move's batches, time and memory, and shows how full
+the queue is. The Pico always reserves 1,024 bytes for the queue (128 batches of
+8 bytes) and reuses it, so a longer move doesn't need more.
+
+### Terminal
+
+    python3 -m serial.tools.miniterm --eol LF -e /dev/ttyACM0 115200
+
+(Ctrl+] exits.) Each reply is one line of JSON.
+
+| Command | Effect |
+|---|---|
+| `enable` / `disable` | Driver on or off. It stays on after a move, to hold position |
+| `move N` | Move N microsteps with a ramp. The sign sets the direction |
+| `move_const N` | Move at `speed` with no ramp. Can stall the motor |
+| `bench PERIOD STEPS` | Speed test, one step every PERIOD clock cycles. Needs `dry on` |
+| `stop` | Ramp down to a stop, once the queued packets have run |
+| `abort` | Stop pulses now. Position becomes uncertain; the driver stays on |
+| `set NAME VALUE` | `speed`, `accel`, `start`, `batch_us`, `queue_us`. Applies to the next move |
+| `params`, `status`, `zero`, `help` | Show settings or state, zero the position, list commands |
+| `dry on` / `dry off` | Send pulses with the driver kept off |
+| `bootsel` | Turn the driver off and reboot for flashing |
+
+`abort` is not a safety stop: use a switch on motor power for that. `position`
+counts pulses, so it cannot detect a stalled motor.

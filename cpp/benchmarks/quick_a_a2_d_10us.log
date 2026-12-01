@@ -1,0 +1,161 @@
+Idle loop: [999948, 999945, 999948, 999945, 999945] us
+REALISTIC MOVES, 10 us limit, one run each
+job                                 load % packets/s look-ahead  packing worst error us jitter us queue B
+G-code: plotter_output.gcode, first 4096 X/Y moves, median 0.051 mm, run at up to 100 mm/s
+1 mm lines, 200 mm/s             A    0.69       270      1,255    2,579           9.82     0.006     280  PASS
+1 mm lines, 200 mm/s            A2    0.63       146      1,252    2,188          10.00     0.006     176  PASS
+1 mm lines, 200 mm/s             D    3.84        35      1,252   18,243           9.96     0.033      96  PASS
+0.5 mm lines, 200 mm/s           A    1.04       454      1,272    1,685           9.82     0.006     288  PASS
+0.5 mm lines, 200 mm/s          A2    0.87       146      1,272    1,173          10.00     0.006     176  PASS
+0.5 mm lines, 200 mm/s           D    4.01        36      1,272    9,009           9.96     0.033      96  PASS
+0.2 mm lines, 200 mm/s           A    2.09     1,006      1,289    1,320          10.41     0.006     296  PASS
+0.2 mm lines, 200 mm/s          A2    1.58       152      1,288      743          10.01     0.006     176  PASS
+0.2 mm lines, 200 mm/s           D    4.49        39      1,289    3,634           9.99     0.033      96  PASS
+0.1 mm lines, 200 mm/s           A    3.74     1,920      1,294    1,226          10.41     0.005     552  PASS
+0.1 mm lines, 200 mm/s          A2    2.71       161      1,294      594          10.00     0.006     176  PASS
+0.1 mm lines, 200 mm/s           D    5.06        42      1,294    1,818          10.00     0.026      96  PASS
+circle r10, 0.2 mm, 100 mm/s     A    1.28       601      1,306    1,406          10.19     0.003     240  PASS
+circle r10, 0.2 mm, 100 mm/s    A2    1.13       337      1,305    1,022          10.01     0.004     144  PASS
+circle r10, 0.2 mm, 100 mm/s     D    2.99       230      1,306    5,472          10.00     0.037     132  PASS
+circle r2, 0.1 mm, 50 mm/s       A    1.32       664      1,298    1,421          10.00     0.003     208  PASS
+circle r2, 0.1 mm, 50 mm/s      A2    1.17       432      1,298    1,018          10.01     0.003     120  PASS
+circle r2, 0.1 mm, 50 mm/s       D    2.25       326      1,297    3,846          10.01     0.037     132  PASS
+1 mm reversals                   A    3.23     1,232      1,863  149,675           9.69     0.003     328  PASS
+1 mm reversals                  A2    2.29       931      1,840   99,051          10.01     0.003     240  PASS
+1 mm reversals                   D    2.43       411      1,851  101,352           9.98     0.031     120  PASS
+real G-code, 100 mm/s            A    0.52       242      1,324    1,071           8.88     0.003     184  PASS
+real G-code, 100 mm/s           A2    0.57       268      1,327    1,426          10.01     0.004     176  PASS
+real G-code, 100 mm/s            D    0.79       157      1,327    2,242           9.83     0.031     108  PASS
+TOP SPEED (0 = one long move)
+  A one long move 16 KB     9 cycles   16,666,667 steps/s  load   0.7%  refill   0.9%  isr   0.0%  late  0.00 us  jitter           n/a  queue   448 B  PASS (end +1.00 ms, 0 delayed)
+  A one long move 16 KB     8 cycles   18,750,000 steps/s  load   0.8%  refill   1.1%  isr   0.0%  late  0.00 us  jitter           n/a  queue   528 B  PASS (end +1.00 ms, 0 delayed)
+  A one long move 16 KB     7 cycles   21,428,571 steps/s  load   0.8%  refill   1.2%  isr   0.0%  late  0.00 us  jitter           n/a  queue   536 B  PASS (end +1.00 ms, 512 delayed)
+  A one long move 16 KB     6 cycles   25,000,000 steps/s  load   0.9%  refill   1.3%  isr   0.0%  late  0.00 us  jitter           n/a  queue   664 B  PASS (end +1.00 ms, 0 delayed)
+  A one long move 16 KB     5 cycles   30,000,000 steps/s  load   1.0%  refill   1.9%  isr   0.0%  late  0.00 us  jitter           n/a  queue   816 B  FAIL complete (end +1.00 ms, 780739 delayed)
+  A one long move 16 KB     6 cycles   25,000,000 steps/s  load   0.9%  refill   0.9%  isr   0.0%  late  0.00 us  jitter           n/a  queue   640 B  PASS (end +1.00 ms, 0 delayed)
+  A one long move 16 KB     6 cycles   25,000,000 steps/s  load   0.9%  refill   0.9%  isr   0.0%  late  0.00 us  jitter           n/a  queue   640 B  PASS (end +1.00 ms, 0 delayed)
+--> A, one long move: 25,000,000 steps/s (6 cycles)
+  A2 one long move 16 KB     9 cycles   16,666,667 steps/s  load   0.6%  refill   0.9%  isr   0.0%  late  0.00 us  jitter           n/a  queue   312 B  PASS (end +1.00 ms, 0 delayed)
+  A2 one long move 16 KB     8 cycles   18,750,000 steps/s  load   0.6%  refill   1.0%  isr   0.0%  late  0.00 us  jitter           n/a  queue   360 B  PASS (end +1.00 ms, 0 delayed)
+  A2 one long move 16 KB     7 cycles   21,428,571 steps/s  load   0.6%  refill   1.0%  isr   0.0%  late  0.00 us  jitter           n/a  queue   344 B  PASS (end +1.00 ms, 0 delayed)
+  A2 one long move 16 KB     6 cycles   25,000,000 steps/s  load   0.7%  refill   1.1%  isr   0.0%  late  0.00 us  jitter           n/a  queue   392 B  PASS (end +1.00 ms, 0 delayed)
+  A2 one long move 16 KB     6 cycles   25,000,000 steps/s  load   0.7%  refill   0.7%  isr   0.0%  late  0.00 us  jitter           n/a  queue   376 B  PASS (end +1.00 ms, 0 delayed)
+  A2 one long move 16 KB     6 cycles   25,000,000 steps/s  load   0.7%  refill   0.7%  isr   0.0%  late  0.00 us  jitter           n/a  queue   376 B  PASS (end +1.00 ms, 0 delayed)
+--> A2, one long move: 25,000,000 steps/s (6 cycles)
+  D one long move 16 KB   440 cycles      340,909 steps/s  load    n/a  refill  66.5%  isr   0.0%  late  0.00 us  jitter   0.027/0.037  queue   432 B  FAIL underrun (end -169.56 ms, 0 delayed) (170455 steps, 116059 edges)
+  D one long move 16 KB   528 cycles      284,091 steps/s  load  86.6%  refill  79.0%  isr   0.0%  late  0.00 us  jitter   0.027/0.029  queue   372 B  PASS (end -0.26 ms, 0 delayed)
+  D one long move 16 KB   484 cycles      309,917 steps/s  load    n/a  refill  88.4%  isr   0.0%  late  0.00 us  jitter   0.023/0.023  queue   408 B  PASS (end -0.25 ms, 0 delayed)
+  D one long move 16 KB   462 cycles      324,675 steps/s  load    n/a  refill  93.9%  isr   0.0%  late  0.00 us  jitter   0.027/0.037  queue   420 B  PASS (end -0.25 ms, 0 delayed)
+  D one long move 16 KB   451 cycles      332,594 steps/s  load    n/a  refill  96.8%  isr   0.0%  late  0.00 us  jitter   0.020/0.020  queue   432 B  PASS (end -0.24 ms, 0 delayed)
+  D one long move 16 KB   451 cycles      332,594 steps/s  load    n/a  refill  60.7%  isr   0.0%  late  0.00 us  jitter   0.027/0.027  queue   432 B  FAIL underrun (end -591.87 ms, 0 delayed) (498891 steps, 305364 edges)
+  D one long move 16 KB   469 cycles      319,829 steps/s  load  96.6%  refill  95.1%  isr   0.0%  late  0.00 us  jitter   0.027/0.027  queue   420 B  PASS (end -0.25 ms, 0 delayed)
+  D one long move 16 KB   469 cycles      319,829 steps/s  load  96.6%  refill  95.1%  isr   0.0%  late  0.00 us  jitter   0.027/0.040  queue   420 B  PASS (end -0.25 ms, 0 delayed)
+--> D, one long move: 319,829 steps/s (469 cycles)
+  A 80 steps/move 16 KB    34 cycles    4,411,765 steps/s  load    n/a  refill   8.9%  isr   0.0%  late  0.00 us  jitter   0.003/0.003  queue 16384 B  FAIL underrun (end -455.85 ms, 7982 delayed) (2205920 steps, 200807 edges)
+  A 80 steps/move 16 KB    41 cycles    3,658,537 steps/s  load    n/a  refill  28.1%  isr   0.0%  late  0.00 us  jitter   0.006/0.006  queue 11232 B  FAIL underrun (end -359.65 ms, 4986 delayed) (1829280 steps, 519455 edges)
+  A 80 steps/move 16 KB    49 cycles    3,061,224 steps/s  load    n/a  refill  92.2%  isr   0.1%  late  0.00 us  jitter   0.006/0.006  queue 11080 B  FAIL complete (end +1.07 ms, 4152 delayed)
+  A 80 steps/move 16 KB    59 cycles    2,542,373 steps/s  load  78.1%  refill  74.6%  isr   0.1%  late  0.00 us  jitter   0.006/0.006  queue  8704 B  PASS (end +1.28 ms, 0 delayed)
+  A 80 steps/move 16 KB    54 cycles    2,777,778 steps/s  load  85.5%  refill  81.6%  isr   0.1%  late  0.00 us  jitter   0.004/0.004  queue  9536 B  PASS (end +1.69 ms, 2 delayed)
+  A 80 steps/move 16 KB    51 cycles    2,941,176 steps/s  load    n/a  refill  94.0%  isr   0.1%  late  0.00 us  jitter   0.006/0.006  queue 11992 B  FAIL complete (end +0.93 ms, 1938 delayed)
+  A 80 steps/move 16 KB    52 cycles    2,884,615 steps/s  load  88.0%  refill  88.0%  isr   0.1%  late  0.00 us  jitter   0.004/0.004  queue 11864 B  FAIL complete (end +1.84 ms, 1596 delayed)
+  A 80 steps/move 16 KB    54 cycles    2,777,778 steps/s  load  85.5%  refill  84.1%  isr   0.1%  late  0.00 us  jitter   0.004/0.004  queue  9536 B  PASS (end +1.69 ms, 2 delayed)
+  A 80 steps/move 16 KB    54 cycles    2,777,778 steps/s  load  85.5%  refill  84.1%  isr   0.1%  late  0.00 us  jitter   0.004/0.004  queue  9536 B  PASS (end +1.69 ms, 2 delayed)
+--> A, 80 steps/move: 2,777,778 steps/s (54 cycles) = 34,722 moves/s
+  A2 80 steps/move 16 KB    30 cycles    5,000,000 steps/s  load  78.3%  refill  75.4%  isr   0.0%  late  0.00 us  jitter   0.004/0.004  queue  1656 B  PASS (end +1.60 ms, 0 delayed)
+  A2 80 steps/move 16 KB    25 cycles    6,000,000 steps/s  load  88.6%  refill  87.8%  isr   0.0%  late  0.00 us  jitter   0.004/0.004  queue  2112 B  PASS (end +1.00 ms, 0 delayed)
+  A2 80 steps/move 16 KB    21 cycles    7,142,857 steps/s  load    n/a  refill  48.1%  isr   0.0%  late  0.00 us  jitter   0.006/0.006  queue  2496 B  FAIL underrun (end -259.26 ms, 2 delayed) (3571440 steps, 1725291 edges)
+  A2 80 steps/move 16 KB    23 cycles    6,521,739 steps/s  load    n/a  refill  95.7%  isr   0.0%  late  0.00 us  jitter   0.005/0.005  queue  2264 B  PASS (end +1.16 ms, 4 delayed)
+  A2 80 steps/move 16 KB    22 cycles    6,818,182 steps/s  load    n/a  refill  99.6%  isr   0.0%  late  0.00 us  jitter   0.003/0.003  queue  2312 B  FAIL underrun (end -1.17 ms, 4 delayed) (3409120 steps, 3406426 edges)
+  A2 80 steps/move 16 KB    23 cycles    6,521,739 steps/s  load    n/a  refill  98.0%  isr   0.0%  late  0.00 us  jitter   0.005/0.005  queue  2264 B  PASS (end +1.16 ms, 2 delayed)
+  A2 80 steps/move 16 KB    23 cycles    6,521,739 steps/s  load    n/a  refill  98.0%  isr   0.0%  late  0.00 us  jitter   0.005/0.005  queue  2264 B  PASS (end +1.16 ms, 2 delayed)
+--> A2, 80 steps/move: 6,521,739 steps/s (23 cycles) = 81,522 moves/s
+  D 80 steps/move 16 KB   355 cycles      422,535 steps/s  load    n/a  refill  86.7%  isr   0.0%  late  0.00 us  jitter   0.027/0.041  queue   492 B  PASS (end -0.23 ms, 0 delayed)
+  D 80 steps/move 16 KB   296 cycles      506,757 steps/s  load    n/a  refill  22.8%  isr   0.0%  late  0.00 us  jitter   0.027/0.030  queue   564 B  FAIL underrun (end -401.14 ms, 0 delayed) (253360 steps, 56080 edges)
+  D 80 steps/move 16 KB   325 cycles      461,538 steps/s  load    n/a  refill  80.4%  isr   0.0%  late  0.00 us  jitter   0.027/0.040  queue   528 B  FAIL underrun (end -97.77 ms, 0 delayed) (230800 steps, 191003 edges)
+  D 80 steps/move 16 KB   340 cycles      441,176 steps/s  load    n/a  refill  92.3%  isr   0.0%  late  0.00 us  jitter   0.027/0.056  queue   504 B  PASS (end -0.23 ms, 0 delayed)
+  D 80 steps/move 16 KB   332 cycles      451,807 steps/s  load    n/a  refill  95.4%  isr   0.0%  late  0.00 us  jitter   0.027/0.030  queue   516 B  PASS (end -0.22 ms, 0 delayed)
+  D 80 steps/move 16 KB   332 cycles      451,807 steps/s  load    n/a  refill  98.3%  isr   0.0%  late  0.00 us  jitter   0.027/0.030  queue   516 B  FAIL underrun (end -20.54 ms, 0 delayed) (677680 steps, 673460 edges)
+  D 80 steps/move 16 KB   345 cycles      434,783 steps/s  load  96.6%  refill  94.0%  isr   0.0%  late  0.00 us  jitter   0.027/0.040  queue   492 B  PASS (end -0.23 ms, 0 delayed)
+  D 80 steps/move 16 KB   345 cycles      434,783 steps/s  load  96.6%  refill  94.0%  isr   0.0%  late  0.00 us  jitter   0.027/0.040  queue   492 B  PASS (end -0.23 ms, 0 delayed)
+--> D, 80 steps/move: 434,783 steps/s (345 cycles) = 5,435 moves/s
+  A 16 steps/move 16 KB   169 cycles      887,574 steps/s  load    n/a  refill  93.0%  isr   0.1%  late  0.00 us  jitter   0.006/0.006  queue  9088 B  PASS (end +1.29 ms, 0 delayed)
+  A 16 steps/move 16 KB   141 cycles    1,063,830 steps/s  load    n/a  refill  26.9%  isr   0.0%  late  0.00 us  jitter   0.006/0.006  queue 10232 B  FAIL underrun (end -365.94 ms, 0 delayed) (531920 steps, 143824 edges)
+  A 16 steps/move 16 KB   155 cycles      967,742 steps/s  load    n/a  refill  68.9%  isr   0.1%  late  0.00 us  jitter   0.006/0.006  queue  9368 B  FAIL underrun (end -155.16 ms, 0 delayed) (483872 steps, 334848 edges)
+  A 16 steps/move 16 KB   162 cycles      925,926 steps/s  load    n/a  refill  96.9%  isr   0.1%  late  0.00 us  jitter   0.004/0.004  queue  8992 B  PASS (end +1.41 ms, 0 delayed)
+  A 16 steps/move 16 KB   158 cycles      949,367 steps/s  load    n/a  refill  99.3%  isr   0.1%  late  0.00 us  jitter   0.004/0.004  queue  9224 B  PASS (end +1.47 ms, 0 delayed)
+  A 16 steps/move 16 KB   158 cycles      949,367 steps/s  load    n/a  refill  34.6%  isr   0.0%  late  0.00 us  jitter   0.004/0.004  queue  9224 B  FAIL underrun (end -981.33 ms, 0 delayed) (1424048 steps, 493568 edges)
+  A 16 steps/move 16 KB   164 cycles      914,634 steps/s  load    n/a  refill  98.5%  isr   0.1%  late  0.00 us  jitter   0.004/0.004  queue  9088 B  PASS (end +1.38 ms, 0 delayed)
+  A 16 steps/move 16 KB   164 cycles      914,634 steps/s  load    n/a  refill  98.5%  isr   0.1%  late  0.00 us  jitter   0.004/0.004  queue  9088 B  PASS (end +1.38 ms, 0 delayed)
+--> A, 16 steps/move: 914,634 steps/s (164 cycles) = 57,165 moves/s
+  A2 16 steps/move 16 KB   126 cycles    1,190,476 steps/s  load  88.5%  refill  85.8%  isr   0.0%  late  0.00 us  jitter   0.003/0.003  queue   408 B  PASS (end +0.99 ms, 2 delayed)
+  A2 16 steps/move 16 KB   105 cycles    1,428,571 steps/s  load    n/a  refill  55.2%  isr   0.0%  late  0.00 us  jitter   0.004/0.004  queue   440 B  FAIL underrun (end -224.30 ms, 2 delayed) (714288 steps, 395006 edges)
+  A2 16 steps/move 16 KB   115 cycles    1,304,348 steps/s  load    n/a  refill  93.9%  isr   0.0%  late  0.00 us  jitter   0.007/0.007  queue   424 B  PASS (end +1.16 ms, 0 delayed)
+  A2 16 steps/move 16 KB   110 cycles    1,363,636 steps/s  load    n/a  refill  98.1%  isr   0.0%  late  0.00 us  jitter   0.003/0.003  queue   424 B  PASS (end +1.24 ms, 0 delayed)
+  A2 16 steps/move 16 KB   107 cycles    1,401,869 steps/s  load    n/a  refill  75.8%  isr   0.0%  late  0.00 us  jitter   0.007/0.007  queue   432 B  FAIL underrun (end -121.13 ms, 0 delayed) (700928 steps, 532284 edges)
+  A2 16 steps/move 16 KB   110 cycles    1,363,636 steps/s  load    n/a  refill  52.8%  isr   0.0%  late  0.00 us  jitter   0.003/0.003  queue   424 B  FAIL underrun (end -707.92 ms, 0 delayed) (2045456 steps, 1081291 edges)
+  A2 16 steps/move 16 KB   114 cycles    1,315,789 steps/s  load    n/a  refill  97.5%  isr   0.0%  late  0.00 us  jitter   0.003/0.003  queue   496 B  PASS (end +1.18 ms, 0 delayed)
+  A2 16 steps/move 16 KB   114 cycles    1,315,789 steps/s  load    n/a  refill  97.5%  isr   0.0%  late  0.00 us  jitter   0.003/0.003  queue   496 B  PASS (end +1.18 ms, 0 delayed)
+--> A2, 16 steps/move: 1,315,789 steps/s (114 cycles) = 82,237 moves/s
+  D 16 steps/move 16 KB   425 cycles      352,941 steps/s  load    n/a  refill  87.3%  isr   0.0%  late  0.00 us  jitter   0.027/0.028  queue   288 B  PASS (end -0.14 ms, 0 delayed)
+  D 16 steps/move 16 KB   354 cycles      423,729 steps/s  load    n/a  refill  22.9%  isr   0.0%  late  0.00 us  jitter   0.013/0.023  queue   300 B  FAIL underrun (end -388.87 ms, 0 delayed) (211872 steps, 48299 edges)
+  D 16 steps/move 16 KB   389 cycles      385,604 steps/s  load    n/a  refill  98.3%  isr   0.0%  late  0.00 us  jitter   0.020/0.020  queue   300 B  PASS (end -0.13 ms, 0 delayed)
+  D 16 steps/move 16 KB   371 cycles      404,313 steps/s  load    n/a  refill  36.8%  isr   0.0%  late  0.00 us  jitter   0.026/0.026  queue   300 B  FAIL underrun (end -317.72 ms, 0 delayed) (202160 steps, 74902 edges)
+  D 16 steps/move 16 KB   380 cycles      394,737 steps/s  load    n/a  refill  56.7%  isr   0.0%  late  0.00 us  jitter   0.023/0.023  queue   300 B  FAIL underrun (end -217.30 ms, 0 delayed) (197376 steps, 112800 edges)
+  D 16 steps/move 16 KB   389 cycles      385,604 steps/s  load    n/a  refill  37.8%  isr   0.0%  late  0.00 us  jitter   0.026/0.026  queue   300 B  FAIL underrun (end -934.35 ms, 0 delayed) (578400 steps, 219313 edges)
+  D 16 steps/move 16 KB   404 cycles      371,287 steps/s  load    n/a  refill  96.5%  isr   0.0%  late  0.00 us  jitter   0.027/0.030  queue   288 B  PASS (end -0.14 ms, 0 delayed)
+  D 16 steps/move 16 KB   404 cycles      371,287 steps/s  load    n/a  refill  96.5%  isr   0.0%  late  0.00 us  jitter   0.027/0.030  queue   288 B  PASS (end -0.14 ms, 0 delayed)
+--> D, 16 steps/move: 371,287 steps/s (404 cycles) = 23,205 moves/s
+  A  8 steps/move 16 KB   338 cycles      443,787 steps/s  load    n/a  refill  93.0%  isr   0.1%  late  0.00 us  jitter   0.005/0.005  queue  9088 B  PASS (end +1.29 ms, 0 delayed)
+  A  8 steps/move 16 KB   282 cycles      531,915 steps/s  load    n/a  refill  26.9%  isr   0.0%  late  0.00 us  jitter   0.005/0.005  queue 10232 B  FAIL underrun (end -365.95 ms, 0 delayed) (265960 steps, 71904 edges)
+  A  8 steps/move 16 KB   310 cycles      483,871 steps/s  load    n/a  refill  68.9%  isr   0.1%  late  0.00 us  jitter   0.005/0.005  queue  9376 B  FAIL underrun (end -155.16 ms, 0 delayed) (241936 steps, 167424 edges)
+  A  8 steps/move 16 KB   324 cycles      462,963 steps/s  load    n/a  refill  96.9%  isr   0.1%  late  0.00 us  jitter   0.005/0.005  queue  8992 B  PASS (end +1.41 ms, 0 delayed)
+  A  8 steps/move 16 KB   317 cycles      473,186 steps/s  load    n/a  refill  99.0%  isr   0.1%  late  0.00 us  jitter   0.005/0.005  queue  9200 B  PASS (end +1.47 ms, 0 delayed)
+  A  8 steps/move 16 KB   317 cycles      473,186 steps/s  load    n/a  refill  37.8%  isr   0.0%  late  0.00 us  jitter   0.005/0.005  queue  9200 B  FAIL underrun (end -933.12 ms, 0 delayed) (709776 steps, 268800 edges)
+  A  8 steps/move 16 KB   329 cycles      455,927 steps/s  load    n/a  refill  98.4%  isr   0.1%  late  0.00 us  jitter   0.005/0.005  queue  9328 B  PASS (end +1.38 ms, 0 delayed)
+  A  8 steps/move 16 KB   329 cycles      455,927 steps/s  load    n/a  refill  98.4%  isr   0.1%  late  0.00 us  jitter   0.005/0.005  queue  9328 B  PASS (end +1.38 ms, 0 delayed)
+--> A, 8 steps/move: 455,927 steps/s (329 cycles) = 56,991 moves/s
+  A2  8 steps/move 16 KB   246 cycles      609,756 steps/s  load  88.5%  refill  87.3%  isr   0.0%  late  0.00 us  jitter   0.003/0.003  queue   208 B  PASS (end +1.03 ms, 0 delayed)
+  A2  8 steps/move 16 KB   205 cycles      731,707 steps/s  load    n/a  refill  63.3%  isr   0.0%  late  0.00 us  jitter   0.007/0.007  queue   264 B  FAIL underrun (end -183.34 ms, 0 delayed) (365856 steps, 232263 edges)
+  A2  8 steps/move 16 KB   225 cycles      666,667 steps/s  load    n/a  refill  92.7%  isr   0.0%  late  0.00 us  jitter   0.007/0.007  queue   232 B  PASS (end +1.20 ms, 0 delayed)
+  A2  8 steps/move 16 KB   215 cycles      697,674 steps/s  load    n/a  refill  91.5%  isr   0.0%  late  0.00 us  jitter   0.007/0.007  queue   256 B  FAIL underrun (end -43.00 ms, 0 delayed) (348840 steps, 319422 edges)
+  A2  8 steps/move 16 KB   220 cycles      681,818 steps/s  load    n/a  refill  94.6%  isr   0.0%  late  0.00 us  jitter   0.003/0.003  queue   248 B  PASS (end +1.24 ms, 0 delayed)
+  A2  8 steps/move 16 KB   220 cycles      681,818 steps/s  load    n/a  refill  97.5%  isr   0.0%  late  0.00 us  jitter   0.003/0.003  queue   248 B  PASS (end +1.24 ms, 0 delayed)
+  A2  8 steps/move 16 KB   220 cycles      681,818 steps/s  load    n/a  refill  97.5%  isr   0.0%  late  0.00 us  jitter   0.003/0.003  queue   248 B  PASS (end +1.24 ms, 0 delayed)
+--> A2, 8 steps/move: 681,818 steps/s (220 cycles) = 85,227 moves/s
+  D  8 steps/move 16 KB   511 cycles      293,542 steps/s  load    n/a  refill  87.3%  isr   0.0%  late  0.00 us  jitter   0.027/0.028  queue   192 B  PASS (end -0.12 ms, 0 delayed)
+  D  8 steps/move 16 KB   426 cycles      352,113 steps/s  load    n/a  refill  25.4%  isr   0.0%  late  0.00 us  jitter   0.023/0.023  queue   204 B  FAIL underrun (end -374.91 ms, 0 delayed) (176056 steps, 44647 edges)
+  D  8 steps/move 16 KB   468 cycles      320,513 steps/s  load    n/a  refill  98.0%  isr   0.0%  late  0.00 us  jitter   0.023/0.023  queue   204 B  PASS (end -0.11 ms, 0 delayed)
+  D  8 steps/move 16 KB   447 cycles      335,570 steps/s  load    n/a  refill  40.3%  isr   0.0%  late  0.00 us  jitter   0.026/0.026  queue   216 B  FAIL underrun (end -297.78 ms, 0 delayed) (167784 steps, 68458 edges)
+  D  8 steps/move 16 KB   457 cycles      328,228 steps/s  load    n/a  refill  62.0%  isr   0.0%  late  0.00 us  jitter   0.026/0.026  queue   216 B  FAIL underrun (end -188.57 ms, 0 delayed) (164112 steps, 102819 edges)
+  D  8 steps/move 16 KB   468 cycles      320,513 steps/s  load    n/a  refill  48.4%  isr   0.0%  late  0.00 us  jitter   0.023/0.023  queue   204 B  FAIL underrun (end -774.40 ms, 0 delayed) (480768 steps, 233162 edges)
+  D  8 steps/move 16 KB   486 cycles      308,642 steps/s  load    n/a  refill  96.2%  isr   0.0%  late  0.00 us  jitter   0.027/0.030  queue   192 B  PASS (end -0.11 ms, 0 delayed)
+  D  8 steps/move 16 KB   486 cycles      308,642 steps/s  load    n/a  refill  96.2%  isr   0.0%  late  0.00 us  jitter   0.027/0.037  queue   192 B  PASS (end -0.11 ms, 0 delayed)
+--> D, 8 steps/move: 308,642 steps/s (486 cycles) = 38,580 moves/s
+  A  1 steps/move 16 KB  1868 cycles       80,300 steps/s  load    n/a  refill  96.0%  isr   0.1%  late  0.00 us  jitter   0.003/0.003  queue 12416 B  PASS (end +1.13 ms, 0 delayed)
+  A  1 steps/move 16 KB  1557 cycles       96,339 steps/s  load    n/a  refill  22.3%  isr   0.0%  late  0.00 us  jitter   0.004/0.004  queue 14792 B  FAIL underrun (end -388.50 ms, 0 delayed) (48170 steps, 10816 edges)
+  A  1 steps/move 16 KB  1712 cycles       87,617 steps/s  load    n/a  refill  43.8%  isr   0.1%  late  0.00 us  jitter   0.003/0.003  queue 13528 B  FAIL underrun (end -280.44 ms, 0 delayed) (43808 steps, 19312 edges)
+  A  1 steps/move 16 KB  1790 cycles       83,799 steps/s  load    n/a  refill  84.8%  isr   0.1%  late  0.00 us  jitter   0.003/0.003  queue 12976 B  FAIL underrun (end -74.67 ms, 0 delayed) (41899 steps, 35712 edges)
+  A  1 steps/move 16 KB  1829 cycles       82,012 steps/s  load    n/a  refill  98.1%  isr   0.1%  late  0.00 us  jitter   0.004/0.004  queue 12688 B  PASS (end +1.17 ms, 0 delayed)
+  A  1 steps/move 16 KB  1829 cycles       82,012 steps/s  load    n/a  refill  53.0%  isr   0.1%  late  0.00 us  jitter   0.004/0.004  queue 12688 B  FAIL underrun (end -704.15 ms, 0 delayed) (123018 steps, 65344 edges)
+  A  1 steps/move 16 KB  1902 cycles       78,864 steps/s  load    n/a  refill  97.2%  isr   0.1%  late  0.00 us  jitter   0.003/0.003  queue 12808 B  PASS (end +1.09 ms, 0 delayed)
+  A  1 steps/move 16 KB  1902 cycles       78,864 steps/s  load    n/a  refill  97.2%  isr   0.1%  late  0.00 us  jitter   0.003/0.003  queue 12832 B  PASS (end +1.09 ms, 0 delayed)
+--> A, 1 steps/move: 78,864 steps/s (1902 cycles) = 78,864 moves/s
+  A2  1 steps/move 16 KB  1696 cycles       88,443 steps/s  load  88.6%  refill  86.8%  isr   0.0%  late  0.00 us  jitter   0.003/0.003  queue    56 B  PASS (end +1.30 ms, 0 delayed)
+  A2  1 steps/move 16 KB  1413 cycles      106,157 steps/s  load    n/a  refill  27.2%  isr   0.0%  late  0.00 us  jitter   0.006/0.006  queue    40 B  FAIL underrun (end -374.46 ms, 0 delayed) (53079 steps, 13392 edges)
+  A2  1 steps/move 16 KB  1554 cycles       96,525 steps/s  load    n/a  refill  94.6%  isr   0.0%  late  0.00 us  jitter   0.003/0.003  queue    72 B  PASS (end +1.44 ms, 0 delayed)
+  A2  1 steps/move 16 KB  1483 cycles      101,146 steps/s  load    n/a  refill  55.8%  isr   0.0%  late  0.00 us  jitter   0.006/0.006  queue    56 B  FAIL underrun (end -229.99 ms, 0 delayed) (50573 steps, 27368 edges)
+  A2  1 steps/move 16 KB  1518 cycles       98,814 steps/s  load    n/a  refill  96.5%  isr   0.0%  late  0.00 us  jitter   0.003/0.003  queue    56 B  PASS (end +1.49 ms, 0 delayed)
+  A2  1 steps/move 16 KB  1518 cycles       98,814 steps/s  load    n/a  refill  47.9%  isr   0.0%  late  0.00 us  jitter   0.003/0.003  queue    56 B  FAIL underrun (end -788.48 ms, 0 delayed) (148221 steps, 70374 edges)
+  A2  1 steps/move 16 KB  1578 cycles       95,057 steps/s  load  96.5%  refill  96.2%  isr   0.0%  late  0.00 us  jitter   0.003/0.003  queue    40 B  PASS (end +1.42 ms, 0 delayed)
+  A2  1 steps/move 16 KB  1578 cycles       95,057 steps/s  load  96.5%  refill  96.2%  isr   0.0%  late  0.00 us  jitter   0.003/0.003  queue    40 B  PASS (end +1.42 ms, 0 delayed)
+--> A2, 1 steps/move: 95,057 steps/s (1578 cycles) = 95,057 moves/s
+  D  1 steps/move 16 KB  1727 cycles       86,856 steps/s  load  88.7%  refill  86.3%  isr   0.0%  late  0.00 us  jitter   0.027/0.040  queue    72 B  PASS (end -0.14 ms, 0 delayed)
+  D  1 steps/move 16 KB  1439 cycles      104,239 steps/s  load    n/a  refill  21.6%  isr   0.0%  late  0.00 us  jitter   0.027/0.034  queue    72 B  FAIL underrun (end -391.81 ms, 0 delayed) (52120 steps, 11354 edges)
+  D  1 steps/move 16 KB  1583 cycles       94,757 steps/s  load    n/a  refill  95.1%  isr   0.0%  late  0.00 us  jitter   0.013/0.027  queue    72 B  PASS (end -0.13 ms, 0 delayed)
+  D  1 steps/move 16 KB  1511 cycles       99,272 steps/s  load    n/a  refill  40.9%  isr   0.0%  late  0.00 us  jitter   0.020/0.020  queue    72 B  FAIL underrun (end -293.55 ms, 0 delayed) (49636 steps, 20571 edges)
+  D  1 steps/move 16 KB  1547 cycles       96,962 steps/s  load    n/a  refill  86.1%  isr   0.0%  late  0.00 us  jitter   0.020/0.020  queue    72 B  FAIL underrun (end -66.91 ms, 0 delayed) (48481 steps, 42069 edges)
+  D  1 steps/move 16 KB  1583 cycles       94,757 steps/s  load    n/a  refill  98.3%  isr   0.0%  late  0.00 us  jitter   0.013/0.027  queue    72 B  PASS (end -0.13 ms, 0 delayed)
+  D  1 steps/move 16 KB  1583 cycles       94,757 steps/s  load    n/a  refill  98.3%  isr   0.0%  late  0.00 us  jitter   0.013/0.027  queue    72 B  PASS (end -0.13 ms, 0 delayed)
+--> D, 1 steps/move: 94,757 steps/s (1583 cycles) = 94,757 moves/s
+Saved cpp/benchmarks/quick_a_a2_d_10us.csv
+Took 4.9 minutes

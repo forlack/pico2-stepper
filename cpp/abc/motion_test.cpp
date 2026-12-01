@@ -1,0 +1,164 @@
+// PC tests for the shared planner and packing. Run with: ./build.sh test
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <random>
+#include <string>
+#include <vector>
+
+#include "motion.hpp"
+
+#define CHECK(x) do { if (!(x)) { printf("FAIL line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
+
+struct Result { uint32_t packets; double worst; uint32_t clamped; };
+
+int main() {
+    auto source = std::make_unique<MotionSource>();
+    auto packer = std::make_unique<Packer>();
+    std::vector<std::pair<std::string, std::vector<Move>>> jobs;
+    for (float length : {80.f, 40.f, 16.f, 8.f, 1.f}) {
+        jobs.push_back({"lines " + std::to_string(int(length)) + " steps", {{length, 0, 16000}}});
+    }
+    auto circle = [](double radius, double segment, float speed) {
+        std::vector<Move> moves;
+        const int n = int(std::lround(2 * M_PI * radius / segment));
+        for (int i = 0; i < n; ++i) {
+            const double a = 2 * M_PI * i / n, b = 2 * M_PI * (i + 1) / n;
+            moves.push_back({float(radius * (std::cos(b) - std::cos(a))),
+                             float(radius * (std::sin(b) - std::sin(a))), speed});
+        }
+        return moves;
+    };
+    jobs.push_back({"circle r10mm", circle(800, 16, 8000)});
+    jobs.push_back({"circle r2mm", circle(160, 8, 4000)});
+    jobs.push_back({"reversals 1mm", {{80, 0, 16000}, {-80, 0, 16000}}});
+    jobs.push_back({"Y only, then X", {{0, 800, 16000}, {1, 0, 16000}}});
+    std::mt19937 random(1);
+    std::uniform_real_distribution<float> distance(-30, 30), speed(500, 16000);
+    std::vector<Move> mixed;
+    for (int i = 0; i < 1500; ++i) mixed.push_back({distance(random), distance(random), speed(random)});
+    jobs.push_back({"random", mixed});
+
+    printf("%-18s %6s %8s %8s %8s  %s\n", "job", "tol us", "steps", "A pkts", "B/C pkts",
+           "worst packing error us (A, B/C), steps delayed (A, B/C)");
+    for (auto& [name, moves] : jobs) {
+        for (double tolerance_us : {2.0, 25.0}) {
+            MotionConfig config;
+            config.tolerance = tolerance_us * 150;
+            const uint32_t total = std::max<uint32_t>(3000, 2 * moves.size());
+
+            // Ideal times: in order, the right number of steps, the right end position.
+            std::vector<double> ideal;
+            std::vector<int> directions;
+            double x = 0;
+            for (uint32_t i = 0; i < total; ++i) x += moves[i % moves.size()].dx;
+            source->begin(moves.data(), moves.size(), total, config);
+            Span span;
+            long position = 0;
+            while (source->next(span)) {
+                CHECK(span.count > 0);
+                for (uint32_t i = 0; i < span.count; ++i) {
+                    const double t = span.time(i);
+                    CHECK(std::isfinite(t) && t <= source->end_time() + 1);
+                    CHECK(ideal.empty() || t >= ideal.back() - 1);
+                    ideal.push_back(t);
+                    directions.push_back(span.dir);
+                    position += span.dir;
+                }
+            }
+            CHECK(position == long(std::floor(x + 0.5)));
+            CHECK(source->moves_done() == total);
+
+            // After a delayed step, the next ones may still be catching up.
+            Result results[2];
+            for (int quad = 0; quad < 2; ++quad) {
+                const uint32_t overhead = quad ? 0 : 4;
+                packer->begin(moves.data(), moves.size(), total, config, overhead);
+                size_t k = 0;
+                double worst = 0, last = 0;
+                uint32_t packets = 0, before = 0;
+                LinearPacket a;
+                QuadPacket q;
+                while (quad ? packer->next_quad(q) : packer->next_linear(a)) {
+                    ++packets;
+                    const uint32_t n = quad ? q.count : a.count;
+                    const int dir = quad ? q.dir : a.dir;
+                    CHECK(n >= 1 && n <= config.max_count && k + n <= ideal.size());
+                    const double start = last;
+                    const bool delayed = packer->clamped() != before;
+                    before = packer->clamped();
+                    StepRun run{};
+                    if (quad) run = to_run(q);
+                    for (uint32_t i = 0; i < n; ++i, ++k) {
+                        double t;
+                        if (quad) {
+                            t = q.t0 + q.gap * i + q.add * i * (i - 1.0) / 2;
+                            // The fixed-point version must agree to within a cycle.
+                            const uint32_t fixed = uint32_t(run.time >> 32);
+                            CHECK(std::abs(int32_t(fixed - uint32_t(uint64_t(t)))) <= 1);
+                            run.time += run.gap;
+                            run.gap += run.add;
+                        } else {
+                            t = start + overhead + double(a.period) * (i + 1);
+                        }
+                        CHECK(dir == directions[k]);
+                        CHECK(k == 0 || t - last >= config.min_gap - 1);
+                        if (!delayed) worst = std::max(worst, std::fabs(t - ideal[k]));
+                        last = t;
+                    }
+                    CHECK(std::fabs(last - packer->last_time()) < 1);
+                }
+                CHECK(k == ideal.size());
+                // Only a few points per packet are checked, so allow a little extra.
+                CHECK(worst <= config.tolerance * 1.25 + 2);
+                results[quad] = {packets, worst / 150, packer->clamped()};
+            }
+            printf("%-18s %6.0f %8zu %8u %8u  %.2f, %.2f   %u, %u\n", name.c_str(), tolerance_us,
+                   ideal.size(), results[0].packets, results[1].packets, results[0].worst,
+                   results[1].worst, results[0].clamped, results[1].clamped);
+        }
+    }
+
+    // Short lines must not stop at every join: 16k steps/s with a 240k ramp.
+    for (float length : {80.f, 8.f}) {
+        const Move move{length, 0, 16000};
+        const uint32_t total = uint32_t(48000 / length);
+        source->begin(&move, 1, total, MotionConfig{});
+        Span span;
+        while (source->next(span)) {}
+        CHECK(std::fabs(source->end_time() / 150e6 - (3 + 16000.0 / 240000)) < 0.001);
+    }
+    // One long move with big packets, as in the single-move speed test.
+    for (uint32_t period : {6u, 10u, 36u, 150u, 1000u}) {
+        MotionConfig config;
+        const double speed = config.clock_hz / period;
+        config.accel = speed * 50;
+        config.min_gap = std::max(5u, period * 3 / 4);
+        config.max_count = 65535;
+        config.half_gap_limit = false;
+        const Move move{float(speed * 0.2), 0, float(speed)};
+        source->begin(&move, 1, 1, config);
+        Span span;
+        uint64_t want = 0;
+        while (source->next(span)) want += span.count;
+        for (int quad = 0; quad < 2; ++quad) {
+            packer->begin(&move, 1, 1, config, quad ? 0 : 4);
+            uint64_t steps = 0;
+            uint32_t packets = 0;
+            LinearPacket a;
+            QuadPacket q;
+            while (quad ? packer->next_quad(q) : packer->next_linear(a)) {
+                steps += quad ? q.count : a.count;
+                ++packets;
+                if (!quad) CHECK(a.period >= config.min_gap);
+            }
+            CHECK(steps == want);
+            CHECK(std::fabs(packer->last_time() - source->end_time()) < 0.01 * config.clock_hz);
+            printf("single move, %4u cycles/step, %s: %llu steps, %u packets, %u delayed\n", period,
+                   quad ? "B/C" : "A  ", (unsigned long long)steps, packets, packer->clamped());
+        }
+    }
+    printf("motion tests passed\n");
+}

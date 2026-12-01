@@ -1,0 +1,6 @@
+build/
+build-test/
+__pycache__/
+*.pyc
+# Full flash dump from before the first C++ flash. Kept on disk only.
+backups/

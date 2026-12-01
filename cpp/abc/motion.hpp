@@ -1,0 +1,153 @@
+#pragma once
+// Shared motion code for the A/B/C benchmark. No hardware code, so it also runs
+// on a PC. Inputs are microsteps and seconds. Times are in clock cycles.
+#include <cstdint>
+
+struct Move { float dx, dy, speed; };  // relative microsteps, microsteps/s
+
+struct MotionConfig {
+    double clock_hz = 150e6;
+    double accel = 240000;        // microsteps/s^2
+    double corner_speed = 400;    // speed through a 90 degree corner (like Klipper's)
+    double tolerance = 300;       // largest timing error from packing, in cycles
+    double min_gap = 900;         // shortest time between steps, in cycles
+    uint32_t max_count = 512;     // most steps in one packet
+    double max_packet_time = 1.5e6;  // A2: do not extend a packet past this (10 ms)
+    bool half_gap_limit = true;   // also keep errors under half the step spacing
+};
+
+// X steps inside one stretch of constant acceleration along the path.
+struct Span {
+    double t0, v0, accel;  // start time, path speed and acceleration, per cycle
+    double s0, ds;         // path distance to the first step, then between steps
+    uint32_t count;
+    int dir;               // 1 or -1
+    float step_time;       // cycles per step at constant speed, otherwise 0
+
+    // Fast version for short stretches, where 32-bit floats are accurate enough.
+    // Slowing down is worked out backwards from the end. Working forwards would
+    // subtract nearly equal numbers close to a stop, and lose accuracy.
+    bool fast;
+    double from;           // time at the start, or at the end when slowing down
+    float sign, v, v2, a2, first, spacing;
+
+    double time(uint32_t i) const {
+        if (!fast) return exact_time(i);
+        const float s = first + static_cast<float>(i) * spacing;
+        if (step_time > 0) return from + s;  // already in cycles
+        if (s <= 0) return from;
+        return from + sign * (2 * s / (v + __builtin_sqrtf(v2 + a2 * s)));
+    }
+    double exact_time(uint32_t i) const;
+};
+
+// Look-ahead planner. It plans X/Y path speed and outputs X steps. The end of the
+// known window is always planned as a stop, so it can stop if no more moves come.
+// The result depends only on the moves, never on when it is called.
+class MotionSource {
+public:
+    static constexpr uint32_t kWindow = 256;  // moves considered together
+    static constexpr uint32_t kGroup = 64;    // moves finalized per pass
+
+    // Runs moves[0..count) in a loop until `total` moves have been planned.
+    void begin(const Move* moves, uint32_t count, uint32_t total, const MotionConfig& config);
+    bool next(Span& out);
+    double end_time() const { return time_; }
+    uint32_t moves_done() const { return done_; }
+
+private:
+    struct Block {
+        float length, ux, uy, dx, speed2;
+        float max_entry2, entry2;  // squared path speeds
+    };
+    Block& block(uint32_t i) { return blocks_[(first_ + i) % kWindow]; }
+    void refill();
+    bool start_block();
+    template <class T> void plan_phases(const Block& b, T entry2, T end2);
+
+    const Move* moves_ = nullptr;
+    uint32_t count_ = 0, total_ = 0, loaded_ = 0, done_ = 0;
+    double accel_ = 0, corner_ = 0, clock_ = 0;
+    Block blocks_[kWindow];
+    uint32_t first_ = 0, size_ = 0, ready_ = 0;
+    bool have_previous_ = false;
+    float prev_ux_ = 0, prev_uy_ = 0, prev_speed2_ = 0;
+    float entry2_ = 0;  // fixed speed at the start of the next block
+    double time_ = 0, x_ = 0, position_ = 0;
+
+    struct Phase { double v0, v1, accel, length, duration; } phases_[3];
+    int phase_ = 3, last_phase_ = 2;
+    double phase_start_ = 0, s_first_ = 0, ds_ = 0;
+    uint32_t steps_ = 0, used_ = 0;
+    int dir_ = 1;
+};
+
+// A: evenly spaced steps. The first comes one period (plus overhead) after the last step.
+struct LinearPacket { uint32_t count, period; int dir; };
+
+// B and C: step i is at t0 + gap*i + add*i*(i-1)/2.
+struct QuadPacket { double t0, gap, add; uint32_t count; int dir; };
+
+// The same thing in 32.32 fixed point, as used by the step interrupt and by C.
+struct StepRun {
+    uint64_t time, gap;  // time wraps at 2^32 cycles
+    int64_t add;
+    uint32_t count, dir;
+};
+StepRun to_run(const QuadPacket& packet);
+
+// D: the same packet idea as Klipper, in whole cycles. The first step is `interval`
+// after the previous step, then: time += interval; interval += add.
+struct IntPacket {
+    uint32_t interval;
+    int16_t add;
+    uint16_t count;
+    uint32_t dir;
+};
+
+class Packer {
+public:
+    static constexpr uint32_t kTimes = 1024;  // D: step times compressed together
+
+    void begin(const Move* moves, uint32_t count, uint32_t total, const MotionConfig& config,
+               uint32_t packet_overhead);
+    bool next_linear(LinearPacket& out);
+    bool next_quad(QuadPacket& out);
+    // A2: like next_linear, but a packet can continue into later moves.
+    bool next_merged(LinearPacket& out);
+    // D: compresses a list of step times, whichever moves they came from. Like
+    // Klipper, steps may be early (up to the tolerance or half a gap), never late.
+    bool next_int(IntPacket& out);
+    double last_time() const { return last_; }  // scheduled time of the newest step
+    uint32_t clamped() const { return clamped_; }  // steps delayed to keep min_gap
+    const MotionSource& source() const { return source_; }
+
+private:
+    bool load();
+    uint32_t first_guess() const;
+    void catch_up(LinearPacket& out);
+    double next_time();              // time of the next step, worked out only once
+    void advance(uint32_t n) { index_ += n; have_next_time_ = false; }
+    int32_t error_limit(int32_t gap) const;
+    void load_times();
+    struct Reach {
+        uint32_t count;     // steps that fit
+        int32_t interval;   // the largest interval that fits them
+        int side;           // add must be larger (1) or smaller (-1) to go further
+        double limit;       // bound on add, from the two steps that conflict
+    };
+    Reach reach(int32_t add, uint32_t n) const;
+
+    MotionSource source_;
+    Span span_{};
+    uint32_t index_ = 0, guess_ = 1, clamped_ = 0, overhead_ = 0, max_count_ = 512;
+    bool half_gap_limit_ = true;
+    double tolerance_ = 0, min_gap_ = 0, last_ = 0, max_packet_time_ = 0;
+    double next_time_ = 0;
+    bool any_ = false, have_next_time_ = false;
+
+    // D: times (low 32 bits of the cycle count), all in one direction.
+    uint32_t times_[2 * kTimes];
+    uint32_t times_start_ = 0, times_count_ = 0;
+    int times_dir_ = 1;
+};
