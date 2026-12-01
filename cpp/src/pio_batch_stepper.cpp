@@ -7,6 +7,7 @@
 #include "hardware/irq.h"
 #include "hardware/structs/m33.h"
 #include "hardware/sync.h"
+#include "pico/multicore.h"
 #include "pico/stdlib.h"
 #include "stepper.pio.h"
 
@@ -19,14 +20,15 @@ constexpr uint32_t kJoinedOverhead = 4;
 // dashboard.py uses these sizes for its memory estimate.
 static_assert(sizeof(Planner::Mark) == 40 && sizeof(PathPlanner::Mark) == 112);
 
-// The timer and DMA interrupts have equal priority, so they cannot interrupt
-// each other. Code outside them only has to mask interrupts.
-class IrqLock {
+// Keeps out the other core, and interrupts on this one. The timer and DMA interrupts
+// take it too. Never take it twice: that would wait forever.
+spin_lock_t* motion_lock;
+class MotionLock {
 public:
-    IrqLock() : state_(save_and_disable_interrupts()) {}
-    ~IrqLock() { restore_interrupts(state_); }
-    IrqLock(const IrqLock&) = delete;
-    IrqLock& operator=(const IrqLock&) = delete;
+    MotionLock() : state_(spin_lock_blocking(motion_lock)) {}
+    ~MotionLock() { spin_unlock(motion_lock, state_); }
+    MotionLock(const MotionLock&) = delete;
+    MotionLock& operator=(const MotionLock&) = delete;
 private:
     uint32_t state_;
 };
@@ -46,6 +48,11 @@ private:
     CycleStat& stat_;
     uint32_t start_;
 };
+
+void start_cycle_counter() {  // each core has its own
+    m33_hw->demcr |= M33_DEMCR_TRCENA_BITS;
+    m33_hw->dwt_ctrl |= M33_DWT_CTRL_CYCCNTENA_BITS;
+}
 
 // In RAM, so it never waits for flash or changes what is in the flash cache.
 void __no_inline_not_in_flash_func(spin_loop)(uint32_t iterations) {
@@ -83,8 +90,8 @@ void PioBatchStepper::init_pins_safe() {
 
 void PioBatchStepper::init() {
     instance_ = this;
-    m33_hw->demcr |= M33_DEMCR_TRCENA_BITS;  // turn on this core's cycle counter
-    m33_hw->dwt_ctrl |= M33_DWT_CTRL_CYCCNTENA_BITS;
+    motion_lock = spin_lock_init(spin_lock_claim_unused(true));
+    start_cycle_counter();
     sm_ = pio_claim_unused_sm(pio_, true);
     counter_sm_ = pio_claim_unused_sm(counter_pio_, true);
     offset_ = pio_add_program(pio_, &step_batch_program);
@@ -113,6 +120,26 @@ void PioBatchStepper::init() {
     irq_set_enabled(DMA_IRQ_0, true);
 
     start_timer();
+    static uint32_t core1_stack[1024];
+    multicore_launch_core1_with_stack(core1_main, core1_stack, sizeof core1_stack);
+}
+
+// Interrupts run on the core that sets them up. Core 1 does nothing else.
+void PioBatchStepper::core1_main() {
+    start_cycle_counter();
+    irq_set_exclusive_handler(DMA_IRQ_1, dma_irq);
+    irq_set_enabled(DMA_IRQ_1, true);
+    alarm_pool_t* pool = alarm_pool_create_with_unused_hardware_alarm(2);
+    hard_assert(alarm_pool_add_repeating_timer_us(pool, -config::kRefillPeriodUs,
+                                                  core1_timer_callback, instance_,
+                                                  &instance_->core1_timer_));
+    while (true) __wfi();
+}
+
+// DMA_IRQ_0 goes to core 0, and DMA_IRQ_1 goes to core 1.
+void PioBatchStepper::route_dma_irq(bool two_cores) {
+    dma_channel_set_irq0_enabled(dma_, !two_cores);
+    dma_channel_set_irq1_enabled(dma_, two_cores);
 }
 
 void PioBatchStepper::start_timer() {
@@ -190,7 +217,7 @@ const char* PioBatchStepper::enable() {
 }
 
 const char* PioBatchStepper::disable() {
-    IrqLock lock;
+    MotionLock lock;
     if (moving_) return "moving: use stop or abort first";
     gpio_put(config::kEnablePin, true);
     if (enabled_) position_certain_ = false;  // the shaft can now turn freely
@@ -199,7 +226,7 @@ const char* PioBatchStepper::disable() {
 }
 
 const char* PioBatchStepper::set_dry_run(bool on) {
-    IrqLock lock;
+    MotionLock lock;
     if (moving_) return "moving";
     if (on && enabled_) return "disable the driver first";
     // Dry-run pulses do not move the motor, so go back to the position from before
@@ -216,7 +243,7 @@ const char* PioBatchStepper::set_dry_run(bool on) {
 const char* PioBatchStepper::move(int32_t steps, const MotionParams& params, uint32_t queue_us,
                                   const BenchPulse& bench) {
     {
-        IrqLock lock;
+        MotionLock lock;
         if (moving_) return "already moving";
         if (!enabled_ && !dry_run_) return "driver disabled: send enable, or dry on";
     }
@@ -236,8 +263,10 @@ const char* PioBatchStepper::move(int32_t steps, const MotionParams& params, uin
     gpio_put(config::kDirPin, steps > 0);
     busy_wait_us_32(config::kDirSetupUs);
 
-    IrqLock lock;
+    MotionLock lock;
     joined_ = segment_running_ = prefilling_ = false;
+    two_cores_ = false;
+    route_dma_irq(false);
     configure_pulses(bench, bench.fast ? PulseProgram::Fast
                             : plan.merged ? PulseProgram::WaitBefore : PulseProgram::WaitAfter);
     profile_ = {};
@@ -259,17 +288,20 @@ const char* PioBatchStepper::move(int32_t steps, const MotionParams& params, uin
 }
 
 const char* PioBatchStepper::zero() {
-    IrqLock lock;
+    MotionLock lock;
     if (moving_) return "moving";
     position_ = 0;
     position_certain_ = true;
     return nullptr;
 }
 
-const char* PioBatchStepper::begin_joined(double accel, double limit_us, uint32_t queue_us) {
-    IrqLock lock;
+const char* PioBatchStepper::begin_joined(double accel, double limit_us, uint32_t queue_us,
+                                          bool two_cores) {
+    MotionLock lock;
     if (moving_) return "already moving";
     if (!enabled_ && !dry_run_) return "driver disabled: send enable, or dry on";
+    two_cores_ = two_cores;
+    route_dma_irq(two_cores);
     configure_pulses({}, PulseProgram::Joined);
     gpio_set_function(config::kDirPin, GPIO_FUNC_PIO0);  // see release_dir()
     profile_ = {};
@@ -286,13 +318,14 @@ const char* PioBatchStepper::begin_joined(double accel, double limit_us, uint32_
     turn_count_ = sent_steps_ = 0;
     sent_position_ = 0;
     start_edges_ = read_edges();
-    path_.begin(accel, limit_us, us_to_cycles(config::kPulseHighUs + config::kPulseLowUs));
+    path_.begin(accel, limit_us, us_to_cycles(config::kPulseHighUs + config::kPulseLowUs),
+                two_cores);
     joined_ = moving_ = true;
     return nullptr;
 }
 
 const char* PioBatchStepper::add_joined(const JoinedMove* moves, uint32_t count) {
-    IrqLock lock;
+    MotionLock lock;
     if (!moving_ || !joined_) return "joined moves have not been started";
     if (path_.finished()) return "joined moves are ending";
     if (count > path_.free_moves()) return "queue full";
@@ -307,14 +340,14 @@ const char* PioBatchStepper::add_joined(const JoinedMove* moves, uint32_t count)
 }
 
 const char* PioBatchStepper::end_joined() {
-    IrqLock lock;
+    MotionLock lock;
     if (!moving_ || !joined_) return "joined moves have not been started";
     path_.finish();
     return nullptr;
 }
 
 bool PioBatchStepper::joined_active() {
-    IrqLock lock;
+    MotionLock lock;
     return moving_ && joined_;
 }
 
@@ -326,7 +359,7 @@ void PioBatchStepper::release_dir() {
 }
 
 void PioBatchStepper::stop(MoveResult reason) {
-    IrqLock lock;
+    MotionLock lock;
     if (!moving_ || stop_requested_) return;
     if (joined_) {
         stop_requested_ = true;
@@ -365,13 +398,39 @@ void PioBatchStepper::remove_unsent(uint32_t first) {
 }
 
 void PioBatchStepper::abort() {
-    IrqLock lock;
+    MotionLock lock;
     if (moving_) halt(MoveResult::Aborted);
 }
 
 bool PioBatchStepper::timer_callback(repeating_timer_t* timer) {
-    static_cast<PioBatchStepper*>(timer->user_data)->tick();
+    auto* self = static_cast<PioBatchStepper*>(timer->user_data);
+    if (self->two_cores_) {  // core 1 does the refills
+        self->feed_look_ahead();
+    } else {
+        MotionLock lock;
+        self->tick();
+    }
     return true;
+}
+
+bool PioBatchStepper::core1_timer_callback(repeating_timer_t* timer) {
+    auto* self = static_cast<PioBatchStepper*>(timer->user_data);
+    MotionLock lock;
+    if (self->two_cores_) self->tick();
+    return true;
+}
+
+// Core 0, with two cores. Doesn't take the lock, so core 1 can pack meanwhile. Commands
+// turn off interrupts on this core with the lock, so they can't run in the middle.
+void PioBatchStepper::feed_look_ahead() {
+    const uint32_t start = m33_hw->dwt_cyccnt, budget = us_to_cycles(config::kMaxPlanUs);
+    bool fed = false;
+    while (m33_hw->dwt_cyccnt - start < budget && path_.feed_ahead()) fed = true;
+    if (!fed) return;
+    const uint32_t cycles = m33_hw->dwt_cyccnt - start;
+    ++profile_.feed.count;
+    profile_.feed.total += cycles;
+    if (cycles > profile_.feed.max) profile_.feed.max = cycles;
 }
 
 void PioBatchStepper::tick() {
@@ -478,13 +537,17 @@ void PioBatchStepper::fill_joined(uint32_t max_cycles) {
     while (path_.segment_active() && head_ - tail_ < kRingSize &&
            path_.segment_cycles() < played_cycles() + queue_target_cycles_ &&
            m33_hw->dwt_cyccnt - start < max_cycles) {
-        if (path_.needs_feed()) {
+        if (two_cores_ && !path_.can_pack()) {
+            if (path_.segment_active() && !prefilling_) ++profile_.waits;
+            break;
+        }
+        if (!two_cores_ && path_.needs_feed()) {
             path_.feed_one();
         } else {
             CycleTimer timer(profile_.plan);
             Packet packet;
             bool forward;
-            joined_marks_[head_ % kRingSize] = path_.mark();
+            joined_marks_[head_ % kRingSize] = path_.mark(!two_cores_);
             if (!path_.next(packet, forward)) break;
             Words& w = ring_[head_ % kRingSize];
             w = {(packet.count - 1) << 1 | (forward ? 1u : 0u), packet.period_cycles - fixed_cycles_};
@@ -558,13 +621,15 @@ void PioBatchStepper::start_dma() {
 }
 
 void PioBatchStepper::dma_irq() {
+    MotionLock lock;
     if (instance_) instance_->service_dma();
 }
 
 void PioBatchStepper::service_dma() {
-    if (!dma_channel_get_irq0_status(dma_)) return;  // fill() may have done it already
+    const uint irq = two_cores_ ? 1 : 0;
+    if (!dma_irqn_get_channel_status(irq, dma_)) return;  // fill() may have done it already
     CycleTimer timer(profile_.dma);
-    dma_channel_acknowledge_irq0(dma_);
+    dma_irqn_acknowledge_channel(irq, dma_);
     on_dma_done();
 }
 
@@ -607,8 +672,10 @@ void PioBatchStepper::halt(MoveResult result) {
     dma_channel_cleanup(dma_);             // also turns off the channel's IRQ
     // cleanup() clears the enable bit, and the next transfer needs it.
     hw_set_bits(&dma_hw->ch[dma_].al1_ctrl, DMA_CH0_CTRL_TRIG_EN_BITS);
-    irq_clear(DMA_IRQ_0);
-    dma_channel_set_irq0_enabled(dma_, true);
+    // An old interrupt may still be waiting on either core. service_dma() ignores it.
+    dma_channel_acknowledge_irq0(dma_);
+    dma_channel_acknowledge_irq1(dma_);
+    route_dma_irq(two_cores_);
     planner_.cancel();
     path_.cancel();
     prefilling_ = false;
@@ -653,7 +720,7 @@ uint32_t PioBatchStepper::read_edges() {
 }
 
 StepperStatus PioBatchStepper::status() {
-    IrqLock lock;
+    MotionLock lock;
     const uint32_t emitted = moving_ ? read_edges() - start_edges_ : emitted_;
     const uint64_t planned = joined_ ? planned_before_ + (segment_running_ ? path_.segment_cycles() : 0)
                                      : planner_.planned_cycles();
@@ -667,7 +734,7 @@ StepperStatus PioBatchStepper::status() {
             head_ - tail_, planned_packets_,
             joined_ ? path_.late_steps() : planner_.late_steps(),
             joined, joined ? path_.free_moves() : 0, segments_,
-            gpio_get(config::kDirPin), result_};
+            gpio_get(config::kDirPin), two_cores_ ? 2u : 1u, result_};
 }
 
 const char* PioBatchStepper::spin(uint32_t iterations, bool timer_off, SpinResult& out) {
@@ -685,12 +752,12 @@ const char* PioBatchStepper::spin(uint32_t iterations, bool timer_off, SpinResul
 }
 
 Profile PioBatchStepper::profile() {
-    IrqLock lock;
+    MotionLock lock;
     return profile_;
 }
 
 bool PioBatchStepper::take_finished() {
-    IrqLock lock;
+    MotionLock lock;
     const bool event = finished_event_;
     finished_event_ = false;
     return event;

@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Dry-run tests of joined moves on a connected Pico. The driver stays disabled."""
+"""Dry-run tests of joined moves on a connected Pico. The driver stays disabled.
+
+Usage: joined_test.py [--cores 1|2] [--port PORT]   (about 4 minutes)"""
+import argparse
 import json
 import random
-import sys
 import time
 
 from hardware_test import Pico, find_port
@@ -11,9 +13,13 @@ from hardware_test import Pico, find_port
 class JoinedPico(Pico):
     """Keeps "finished" messages, which can arrive before the reply to a command."""
 
-    def __init__(self, port):
+    def __init__(self, port, cores):
         self.finished = []
+        self.cores = cores
         super().__init__(port)
+
+    def settings(self, **values):
+        super().settings(cores=self.cores, **values)
 
     def wait_for(self, *types, timeout=3.0):
         end = time.monotonic() + timeout
@@ -76,7 +82,12 @@ def walk(moves, count):
 
 
 def main():
-    pico = JoinedPico(sys.argv[1] if len(sys.argv) > 1 else find_port())
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--cores", type=int, choices=(1, 2), default=1)
+    parser.add_argument("--port")
+    args = parser.parse_args()
+    pico = JoinedPico(args.port or find_port(), args.cores)
     status = pico.ok("status")
     assert not status["enabled"] and not status["moving"], status
     pico.ok("dry off")
@@ -93,6 +104,7 @@ def main():
         assert f["result"] in results, f
         position += walk(moves, f["emitted_steps"])
         assert f["position"] == position and f["late_steps"] == 0, (f, position)
+        assert f["cores"] == args.cores, f
         if f["result"] != "aborted":
             assert f["emitted_steps"] == f["planned_steps"], f
             if f["segments"] == 1:
@@ -194,6 +206,7 @@ def main():
                 assert f["result"] == "complete" and f["position"] == position, f
                 assert pico.ok("status")["dir_pin"] == (single_dir > 0)
     print("DIR pin correct for single moves after joined ones")
+    assert pico.ok("status")["cores"] == 1, "single moves must use one core"
 
     # Stop and Abort at random times. The moves give the right position independently.
     for action, count in (("stop", 120), ("abort", 40)):
@@ -243,9 +256,10 @@ def main():
               f"stopped after {took:.2f} s, {f['emitted_steps']} steps")
 
     pico.settings()
+    pico.ok("set cores 1")
     pico.ok("dry off")
     assert not pico.ok("status")["enabled"]
-    print("ALL PASSED. Driver was never enabled.")
+    print(f"ALL PASSED on {args.cores} core(s). Driver was never enabled.")
 
 
 if __name__ == "__main__":

@@ -14,6 +14,7 @@
 namespace {
 MotionParams params;
 uint32_t queue_us = 20000;
+uint32_t cores = 1;  // for joined moves
 
 const char* result_name(MoveResult r) {
     switch (r) {
@@ -35,21 +36,22 @@ void print_status(PioBatchStepper& motor, const char* type) {
            "\"position_certain\":%s,\"planned_speed\":%.1f,\"planned_steps\":%lu,"
            "\"emitted_steps\":%lu,\"planned_us\":%llu,\"elapsed_us\":%llu,"
            "\"queued_packets\":%lu,\"planned_packets\":%lu,\"late_steps\":%lu,\"joined\":%s,"
-           "\"free_moves\":%lu,\"segments\":%lu,\"dir_pin\":%d,\"result\":\"%s\"}\n",
+           "\"free_moves\":%lu,\"segments\":%lu,\"dir_pin\":%d,\"cores\":%lu,\"result\":\"%s\"}\n",
            type, b(s.moving), b(s.enabled), b(s.dry_run), s.position, b(s.position_certain),
            s.planned_speed, (unsigned long)s.planned_steps, (unsigned long)s.emitted_steps,
            s.planned_us, s.elapsed_us, (unsigned long)s.queued_packets,
            (unsigned long)s.planned_packets, (unsigned long)s.late_steps, b(s.joined),
            (unsigned long)s.free_moves, (unsigned long)s.segments, s.dir_pin ? 1 : 0,
-           result_name(s.result));
+           (unsigned long)s.cores, result_name(s.result));
 }
 
 void print_params() {
     printf("{\"type\":\"params\",\"speed\":%.3f,\"accel\":%.3f,\"start\":%.3f,"
-           "\"batch_us\":%lu,\"queue_us\":%lu,\"a2\":%d,\"limit_us\":%.3f,\"batch_steps\":%lu}\n",
+           "\"batch_us\":%lu,\"queue_us\":%lu,\"a2\":%d,\"limit_us\":%.3f,"
+           "\"cores\":%lu,\"batch_steps\":%lu}\n",
            params.speed, params.accel, params.start_speed,
            (unsigned long)params.batch_us, (unsigned long)queue_us,
-           params.merged ? 1 : 0, params.limit_us,
+           params.merged ? 1 : 0, params.limit_us, (unsigned long)cores,
            (unsigned long)params.max_batch_steps);
 }
 
@@ -100,16 +102,19 @@ const char* set_param(const char* name, const char* text) {
     } else if (!strcmp(name, "limit_us")) {  // A2 only
         if (!in(1, 25)) return "limit_us range is 1..25";
         params.limit_us = v;
+    } else if (!strcmp(name, "cores")) {  // joined moves only
+        if (v != 1 && v != 2) return "cores is 1 or 2";
+        cores = static_cast<uint32_t>(v);
     } else if (!strcmp(name, "batch_steps")) {  // benchmark only: moves then need dry on
         if (!in(0, 1000000)) return "batch_steps range is 0..1000000 (0 = off)";
         params.max_batch_steps = static_cast<uint32_t>(v);
     } else {
-        return "names: speed accel start batch_us queue_us a2 limit_us batch_steps";
+        return "names: speed accel start batch_us queue_us a2 limit_us cores batch_steps";
     }
     return nullptr;
 }
 
-// Joined moves use the accel, limit_us and queue_us settings.
+// Joined moves use the accel, limit_us, queue_us and cores settings.
 //   join begin [ACCEL] | join end | j STEPS SPEED [STEPS SPEED ...]
 void handle_joined(PioBatchStepper& motor, bool moves) {
     const char* error = nullptr;
@@ -134,7 +139,7 @@ void handle_joined(PioBatchStepper& motor, bool moves) {
             if (text && (!parse_number(text, accel) || accel < 1 || accel > 2000000)) {
                 error = "accel range is 1..2000000";
             } else {
-                error = motor.begin_joined(accel, params.limit_us, queue_us);
+                error = motor.begin_joined(accel, params.limit_us, queue_us, cores == 2);
             }
         } else if (action && !strcmp(action, "end")) {
             error = motor.end_joined();
@@ -228,7 +233,8 @@ void handle(PioBatchStepper& motor, char* line) {
         print("tick", p.tick);
         print("plan", p.plan);
         print("dma", p.dma);
-        printf("}\n");
+        print("feed", p.feed);
+        printf(",\"waits\":%lu}\n", (unsigned long)p.waits);
     } else if (is("stop")) {
         motor.stop();
         reply(nullptr);
@@ -272,6 +278,7 @@ int main() {
             last_command = time_us_64();
             if (overflow) reply("line too long");
             else handle(motor, line);
+            last_command = time_us_64();  // spin can take a while
             length = 0;
             overflow = false;
         } else if (c >= 0) {

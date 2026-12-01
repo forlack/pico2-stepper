@@ -41,7 +41,7 @@ class Pico:
         return reply
 
     def settings(self, speed=6000, accel=8000, start=80, batch_us=2000, queue_us=20000,
-                 a2=0, limit_us=10):
+                 a2=0, limit_us=10, cores=1):
         for name, value in locals().copy().items():
             if name != "self":
                 self.ok(f"set {name} {value}")
@@ -160,7 +160,7 @@ def main():
     print("60 A2 stops passed:", results)
     assert results.get("stopped", 0) >= 40, results
 
-    for bad in ("set a2 2", "set a2 0.5", "set limit_us 0.9", "set limit_us 26"):
+    for bad in ("set cores 0", "set cores 3", "set cores 1.5", "set a2 2", "set a2 0.5", "set limit_us 0.9", "set limit_us 26"):
         assert pico.send(bad)["type"] == "error", bad
     for bad in ("bench 4 1000", "bench 2 1000 fast", "bench 5 1000 other", "spin 0", "spin 10 x"):
         assert pico.send(bad)["type"] == "error", bad

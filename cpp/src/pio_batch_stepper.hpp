@@ -20,6 +20,7 @@ struct StepperStatus {
     bool joined;               // joined moves are being used, even if waiting for some
     uint32_t free_moves, segments;
     bool dir_pin;              // the real level on the DIR pin
+    uint32_t cores;            // used by the newest move
     MoveResult result;
 };
 
@@ -43,6 +44,8 @@ struct Profile {
     CycleStat tick;  // whole refill tick, including planning
     CycleStat plan;  // one packet
     CycleStat dma;   // one DMA interrupt
+    CycleStat feed;  // two cores: one round of look-ahead, on core 0
+    uint32_t waits = 0;  // two cores: refills that had to wait for look-ahead
 };
 
 struct SpinResult {
@@ -51,8 +54,11 @@ struct SpinResult {
 };
 
 // planner -> RAM ring -> DMA -> PIO TX FIFO -> STEP pin.
-// A 1 ms absolute-schedule timer refills the ring. Use from core 0 only.
+// A 1 ms absolute-schedule timer refills the ring. Only call this from core 0.
 // Only one instance is supported.
+//
+// Everything runs on core 0, except joined moves with two cores. Then core 1 does the
+// refills, packing and DMA interrupt, and core 0 does look-ahead and commands.
 class PioBatchStepper {
 public:
     PioBatchStepper();
@@ -75,7 +81,7 @@ public:
     // Joined moves. Output starts by itself. begin_joined() stays active, even while
     // waiting for moves, until end_joined() has been called and they have all finished,
     // or until stop(), abort() or an error.
-    const char* begin_joined(double accel, double limit_us, uint32_t queue_us);
+    const char* begin_joined(double accel, double limit_us, uint32_t queue_us, bool two_cores);
     struct JoinedMove { int32_t steps; double speed; };
     const char* add_joined(const JoinedMove* moves, uint32_t count);  // adds all or none
     const char* end_joined();
@@ -94,7 +100,11 @@ private:
     static_assert(sizeof(Words) == 8);
 
     static bool timer_callback(repeating_timer_t* timer);
-    static void dma_irq();
+    static bool core1_timer_callback(repeating_timer_t* timer);
+    static void dma_irq();  // on both cores, but only one gets it at a time
+    static void core1_main();
+    void feed_look_ahead();
+    void route_dma_irq(bool two_cores);
     void tick();
     void fill(uint32_t max_cycles);
     bool can_commit() const;
@@ -133,7 +143,9 @@ private:
     uint32_t overhead_;      // extra cycles per packet
     Planner planner_;
     PathPlanner path_;
-    repeating_timer_t timer_{};
+    repeating_timer_t timer_{}, core1_timer_{};
+    // Only changed on core 0, with the lock, while nothing is moving.
+    bool two_cores_ = false;
 
     Words ring_[kRingSize]{};
     Planner::Mark marks_[kRingSize]{};  // A2: the planner just before each packet
