@@ -46,6 +46,6 @@ then didn't happen in 60 runs, or in 80 more in the final test (both on one and 
   move, and the plotter file (X only). Stop, Abort and closing during a run also passed.
 - A test run puts the Pico's position count back when it ends, because the motor didn't move.
 - Run asks the Pico for its position first, because the one shown can be out of date.
-- **Nobody has looked at the window.** It needs 1,492 x 1,380 px here, where a line of text
+- **The user has since used the dashboard, but didn't say how well it fits.** It wasn't checked by eye for these results. It needs 1,492 x 1,380 px here, where a line of text
   is 28 px. It was 827 x 1,352. Screenshots were black, probably with no monitor on.
 - Killing a test during a joined run made the Pico end the run by itself (`host_timeout`).

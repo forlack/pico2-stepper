@@ -14,7 +14,21 @@ Don't start anything below unless they ask.
 put the planner in the motor firmware, stream live moves to it over USB, cap planning time
 so USB keeps working, and test more drivers. Smaller jobs than 4 packets may also help.
 
-## PC only: safe to do over SSH
+## If this goes further (ideas only)
+
+From a quick web search on 2026-12-01, not a full review. **Not proven to be new.**
+- **Not new:** PIO and DMA step pulses (FastAccelStepper, smartStepper, grblHAL's RP2040
+  port uses PIO), starting axes together (smartStepper), and step compression (Klipper).
+- **Found nothing like:** evenly spaced PIO packets that cover several moves with every step
+  inside a set limit, plus claimed jobs that make the same packets on either core, plus a
+  Stop that takes back unsent packets. Read those projects' code before claiming it's new.
+- **Best fit:** a small open-source RP2350 motion library, or the step-timing test on its own:
+  a second Pico that records another controller's STEP pins and compares them with a plan.
+  Today's test runs on the same Pico and needs our planner, so this would be new work.
+- **First:** show that it helps on real motors (A vs A2 noise, stalls and lost steps), and
+  compare it with existing firmware on the same board. It needs a license before sharing.
+
+## PC only
 
 These need no Pico. CPU cycle counts do, so PC tests can show packet counts, timing error, correctness and whether it builds, **but not Pico speed**.
 
@@ -31,7 +45,7 @@ These need no Pico. CPU cycle counts do, so PC tests can show packet counts, tim
 
 ## Needs the Pico, with the driver off
 
-This can be done over SSH too, because the Pico is still plugged in. Follow the safety section in `HANDOFF.md`. Answers last for the trip they were given for, unless the user returns or the setup may have changed.
+No permission is active now. Ask first, and follow the safety section in `HANDOFF.md`.
 
 - Force an underrun with A2 in the motor firmware. This hasn't been tested.
 - Run `quick` after each A2 change. It needs STEP unplugged. `tools/plan_cost.py` gives
@@ -40,7 +54,7 @@ This can be done over SSH too, because the Pico is still plugged in. Follow the 
 
 ## Needs the user at the motor
 
-- Identify the driver chip. Check STEP, the switches, and one slow turn.
+- Identify the driver chip.
 - Mount the motor properly, then compare the current packing with A2 at 2, 5, 10 and 25 us.
   Use the same mount, speed, acceleration and distance, with several runs each. If 5 us
   costs about the same and runs smoother, use it.
