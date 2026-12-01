@@ -16,7 +16,7 @@ struct Packet {
 // comes overhead + k * period cycles after the last step of the packet before.
 class MergedPacker {
 public:
-    static constexpr double kMaxPacketSeconds = 0.010;  // one gap can still be longer
+    static constexpr double kMaxPacketSeconds = 0.003;  // longer delays Stop. One gap can still be longer
 
     MergedPacker(uint32_t clock_hz, uint32_t overhead_cycles)
         : clock_(clock_hz), overhead_(overhead_cycles) {}

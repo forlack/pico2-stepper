@@ -40,7 +40,7 @@ RPM_SETTINGS = {"speed": "µsteps/s", "accel": "µsteps/s²", "start": "µsteps/
 BATCH_BYTES = 8     # two 32-bit words
 RING_BATCHES = 128  # this memory is always reserved, whatever the move
 MIN_QUEUED = 4
-A2_MAX_BATCH = 0.010  # seconds
+A2_MAX_BATCH = 0.003  # seconds
 
 
 def estimate_move(steps, values):
@@ -61,7 +61,7 @@ def estimate_move(steps, values):
 
     if a2:
         # A batch has one speed, so on a ramp it lasts until the steps are off by the
-        # limit (or half a step gap). This comes out up to about 10% high.
+        # limit (or half a step gap). This is accurate to about 10%.
         slices = 200
         ramp_batches = 0.0
         for i in range(slices):

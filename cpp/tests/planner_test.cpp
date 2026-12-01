@@ -89,7 +89,7 @@ static Merged run_merged(uint32_t steps, MotionParams p, int stop_after = -1) {
     while (planner.next(packet)) {
         CHECK(packet.count >= 1 && packet.period_cycles >= kMinPeriod);
         const double length = double(packet.count) * packet.period_cycles;
-        CHECK(packet.count == 1 || length <= 0.010 * kClock + packet.period_cycles);
+        CHECK(packet.count == 1 || length <= MergedPacker::kMaxPacketSeconds * kClock + packet.period_cycles);
         const double base = last + kOverhead;
         for (uint32_t k = 1; k <= packet.count; ++k) {
             const double t = base + double(k) * packet.period_cycles;

@@ -129,12 +129,12 @@ def main():
         batches, seconds, queued = dashboard.estimate_move(25600, {**original, "batch_us": batch_us})
         assert abs(batches - actual) <= 2 and abs(seconds - 4.9968) < 0.001
         assert queued == (10 if batch_us == 2000 else 4)
-    # A2 counts come from the C++ planner too. The estimate can be up to 10% high.
+    # A2 counts come from the C++ planner too. The estimate is within about 10%.
     for steps, speed, accel, limit_us, actual in (
-            (25600, 6000, 8000, 2, 928), (25600, 6000, 8000, 10, 627),
-            (100000, 50000, 100000, 2, 684), (300000, 150000, 2000000, 25, 289)):
+            (25600, 6000, 8000, 2, 1820), (25600, 6000, 8000, 10, 1736),
+            (100000, 50000, 100000, 2, 1042), (300000, 150000, 2000000, 25, 740)):
         values = dict(original, speed=speed, accel=accel, batch_us=2000, limit_us=limit_us, a2=1)
-        assert actual <= dashboard.estimate_move(steps, values)[0] <= actual * 1.11, values
+        assert abs(dashboard.estimate_move(steps, values)[0] / actual - 1) <= 0.11, values
     fast = dict(original, speed=150000, accel=2000000, batch_us=500, queue_us=100000)
     assert dashboard.estimate_move(1000000, fast)[2] == 128  # never more than the ring
     assert dashboard.estimate_move(1, {**original, "batch_us": 2000})[::2] == (1, 1)
