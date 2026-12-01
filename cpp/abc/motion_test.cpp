@@ -1,11 +1,13 @@
 // PC tests for the shared planner and packing. Run with: ./build.sh test
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "motion.hpp"
@@ -13,6 +15,55 @@
 #define CHECK(x) do { if (!(x)) { printf("FAIL line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
 
 struct Result { uint32_t packets; double worst; uint32_t clamped; };
+
+// Look-ahead on another thread, with random delays, must give the same packets.
+static void test_two_cores(const std::vector<std::pair<std::string, std::vector<Move>>>& jobs) {
+    static Span slots[SpanQueue::kSize];
+    auto source = std::make_unique<MotionSource>();
+    auto one = std::make_unique<Packer>(), two = std::make_unique<Packer>();
+    SpanQueue queue;
+    uint32_t packets = 0, waits = 0;
+    for (auto& [name, moves] : jobs) {
+        for (bool merged : {false, true}) {
+            for (int delay : {0, 1, 2}) {  // none, slow look-ahead, slow packing
+                MotionConfig config;
+                config.tolerance = 1500;
+                const uint32_t total = std::max<uint32_t>(3000, 2 * moves.size());
+                one->begin(moves.data(), moves.size(), total, config, 4);
+                source->begin(moves.data(), moves.size(), total, config);
+                queue.begin(slots);
+                two->begin(queue, config, 4);
+                std::thread feeder([&, delay] {
+                    std::mt19937 random(delay);
+                    while (queue.feed(*source)) {
+                        if (delay == 1) std::this_thread::sleep_for(std::chrono::microseconds(random() % 60));
+                        else std::this_thread::yield();
+                    }
+                });
+                std::mt19937 random(7);
+                for (;;) {
+                    while (!two->ready()) {
+                        ++waits;
+                        std::this_thread::yield();
+                    }
+                    LinearPacket a{}, b{};
+                    const bool more = merged ? one->next_merged(a) : one->next_linear(a);
+                    CHECK((merged ? two->next_merged(b) : two->next_linear(b)) == more);
+                    if (!more) break;
+                    CHECK(a.count == b.count && a.period == b.period && a.dir == b.dir);
+                    ++packets;
+                    if (delay == 2 && random() % 64 == 0) {
+                        std::this_thread::sleep_for(std::chrono::microseconds(20));
+                    }
+                }
+                feeder.join();
+                CHECK(one->last_time() == two->last_time() && one->clamped() == two->clamped());
+            }
+        }
+    }
+    CHECK(waits > 0);  // otherwise it never tested packing catching up with look-ahead
+    printf("two cores: %u packets matched one core (packing waited for spans %u times)\n", packets, waits);
+}
 
 int main() {
     auto source = std::make_unique<MotionSource>();
@@ -160,5 +211,6 @@ int main() {
                    quad ? "B/C" : "A  ", (unsigned long long)steps, packets, packer->clamped());
         }
     }
+    test_two_cores(jobs);
     printf("motion tests passed\n");
 }

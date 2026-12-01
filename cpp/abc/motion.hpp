@@ -1,6 +1,7 @@
 #pragma once
 // Shared motion code for the A/B/C benchmark. No hardware code, so it also runs
 // on a PC. Inputs are microsteps and seconds. Times are in clock cycles.
+#include <atomic>
 #include <cstdint>
 
 struct Move { float dx, dy, speed; };  // relative microsteps, microsteps/s
@@ -18,18 +19,23 @@ struct MotionConfig {
 
 // X steps inside one stretch of constant acceleration along the path.
 struct Span {
-    double t0, v0, accel;  // start time, path speed and acceleration, per cycle
-    double s0, ds;         // path distance to the first step, then between steps
     uint32_t count;
     int dir;               // 1 or -1
     float step_time;       // cycles per step at constant speed, otherwise 0
-
-    // Fast version for short stretches, where 32-bit floats are accurate enough.
-    // Slowing down is worked out backwards from the end. Working forwards would
-    // subtract nearly equal numbers close to a stop, and lose accuracy.
-    bool fast;
-    double from;           // time at the start, or at the end when slowing down
-    float sign, v, v2, a2, first, spacing;
+    bool fast;             // which half of the union is used
+    union {
+        struct {
+            double t0, v0, accel;  // start time, path speed and acceleration, per cycle
+            double s0, ds;         // path distance to the first step, then between steps
+        };
+        // Fast version for short stretches, where 32-bit floats are accurate enough.
+        // Slowing down is worked out backwards from the end. Working forwards would
+        // subtract nearly equal numbers close to a stop, and lose accuracy.
+        struct {
+            double from;           // time at the start, or at the end when slowing down
+            float sign, v, v2, a2, first, spacing;
+        };
+    };
 
     double time(uint32_t i) const {
         if (!fast) return exact_time(i);
@@ -82,6 +88,41 @@ private:
     int dir_ = 1;
 };
 
+// Passes spans from look-ahead on one core to packing on the other. Each index has
+// only one writer, so it needs no locks.
+class SpanQueue {
+public:
+    static constexpr uint32_t kSize = 512;  // power of two
+
+    void begin(Span* slots) {  // only when neither side is using it
+        slots_ = slots;
+        head_.store(0, std::memory_order_relaxed);
+        tail_.store(0, std::memory_order_relaxed);
+        done_.store(false, std::memory_order_release);
+    }
+    // Look-ahead side: fills the queue. Returns false once there is nothing left to add.
+    bool feed(MotionSource& source);
+
+    // Packing side. Once this is true, the next packet can be packed without
+    // waiting, and it will be the same packet however far ahead look-ahead is.
+    bool ready(uint32_t spans) const {
+        return done_.load(std::memory_order_acquire) ||
+               head_.load(std::memory_order_acquire) - tail_.load(std::memory_order_relaxed) >= spans;
+    }
+    bool pop(Span& out) {
+        const uint32_t tail = tail_.load(std::memory_order_relaxed);
+        if (tail == head_.load(std::memory_order_acquire)) return false;
+        out = slots_[tail % kSize];
+        tail_.store(tail + 1, std::memory_order_release);
+        return true;
+    }
+
+private:
+    Span* slots_ = nullptr;
+    std::atomic<uint32_t> head_{0}, tail_{0};
+    std::atomic<bool> done_{false};
+};
+
 // A: evenly spaced steps. The first comes one period (plus overhead) after the last step.
 struct LinearPacket { uint32_t count, period; int dir; };
 
@@ -108,9 +149,16 @@ struct IntPacket {
 class Packer {
 public:
     static constexpr uint32_t kTimes = 1024;  // D: step times compressed together
+    static constexpr uint32_t kMaxSpans = 128;  // A2: most new spans in one packet
+    // A or A2 packets can take one more span at the start, and one that doesn't fit.
+    static constexpr uint32_t kSpansNeeded = kMaxSpans + 2;
+    static_assert(kSpansNeeded < SpanQueue::kSize / 2);
 
     void begin(const Move* moves, uint32_t count, uint32_t total, const MotionConfig& config,
                uint32_t packet_overhead);
+    // A and A2: take spans from a queue instead. Check ready() before each packet.
+    void begin(SpanQueue& queue, const MotionConfig& config, uint32_t packet_overhead);
+    bool ready() const { return !queue_ || queue_->ready(kSpansNeeded); }
     bool next_linear(LinearPacket& out);
     bool next_quad(QuadPacket& out);
     // A2: like next_linear, but a packet can continue into later moves.
@@ -123,6 +171,7 @@ public:
     const MotionSource& source() const { return source_; }
 
 private:
+    void reset(const MotionConfig& config, uint32_t packet_overhead);
     bool load();
     uint32_t first_guess() const;
     void catch_up(LinearPacket& out);
@@ -139,6 +188,7 @@ private:
     Reach reach(int32_t add, uint32_t n) const;
 
     MotionSource source_;
+    SpanQueue* queue_ = nullptr;
     Span span_{};
     uint32_t index_ = 0, guess_ = 1, clamped_ = 0, overhead_ = 0, max_count_ = 512;
     bool half_gap_limit_ = true;

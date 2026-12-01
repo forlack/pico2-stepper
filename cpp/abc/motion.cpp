@@ -144,11 +144,6 @@ bool MotionSource::next(Span& out) {
                 }
             }
             if (n) {
-                out.t0 = time_;
-                out.v0 = p.v0;
-                out.accel = p.accel;
-                out.s0 = first;
-                out.ds = ds_;
                 out.count = n;
                 out.dir = dir_;
                 out.step_time = p.accel == 0 ? static_cast<float>(ds_) / static_cast<float>(p.v0) : 0;
@@ -167,6 +162,12 @@ bool MotionSource::next(Span& out) {
                         out.first /= out.v;
                         out.spacing = out.step_time;
                     }
+                } else {
+                    out.t0 = time_;
+                    out.v0 = p.v0;
+                    out.accel = p.accel;
+                    out.s0 = first;
+                    out.ds = ds_;
                 }
             }
             used_ += n;
@@ -176,6 +177,19 @@ bool MotionSource::next(Span& out) {
             if (n) return true;
         }
     }
+}
+
+bool SpanQueue::feed(MotionSource& source) {
+    if (done_.load(std::memory_order_relaxed)) return false;
+    uint32_t head = head_.load(std::memory_order_relaxed);
+    while (head - tail_.load(std::memory_order_acquire) < kSize) {
+        if (!source.next(slots_[head % kSize])) {
+            done_.store(true, std::memory_order_release);
+            return false;
+        }
+        head_.store(++head, std::memory_order_release);
+    }
+    return true;
 }
 
 StepRun to_run(const QuadPacket& p) {
@@ -190,6 +204,16 @@ StepRun to_run(const QuadPacket& p) {
 void Packer::begin(const Move* moves, uint32_t count, uint32_t total, const MotionConfig& c,
                    uint32_t packet_overhead) {
     source_.begin(moves, count, total, c);
+    queue_ = nullptr;
+    reset(c, packet_overhead);
+}
+
+void Packer::begin(SpanQueue& queue, const MotionConfig& c, uint32_t packet_overhead) {
+    queue_ = &queue;
+    reset(c, packet_overhead);
+}
+
+void Packer::reset(const MotionConfig& c, uint32_t packet_overhead) {
     span_ = {};
     index_ = clamped_ = 0;
     guess_ = 1;
@@ -207,7 +231,7 @@ void Packer::begin(const Move* moves, uint32_t count, uint32_t total, const Moti
 bool Packer::load() {
     if (index_ < span_.count) return true;
     index_ = 0;
-    if (source_.next(span_)) return true;
+    if (queue_ ? queue_->pop(span_) : source_.next(span_)) return true;
     span_.count = 0;
     return false;
 }
@@ -358,11 +382,13 @@ bool Packer::next_merged(LinearPacket& out) {
     const int32_t longest = static_cast<int32_t>(std::min<double>(max_packet_time_, 1 << 28));
     Periods periods{static_cast<int32_t>(min_gap_), 1 << 29};
     int32_t previous = -static_cast<int32_t>(overhead_);
-    uint32_t n = 0, piece = std::max<uint32_t>(1, guess_), largest = 1;
+    uint32_t n = 0, piece = std::max<uint32_t>(1, guess_), largest = 1, spans = 0;
     bool shrinking = false;
 
     while (n < max_count_) {
         // A span from another move joins the packet if the direction is the same.
+        // The limit on spans means a packet never depends on how many are queued.
+        if (index_ >= span_.count && ++spans > kMaxSpans) break;
         if (!load() || span_.dir != dir) break;
         const double start = next_time() - base;
         if (n && start > longest) break;
