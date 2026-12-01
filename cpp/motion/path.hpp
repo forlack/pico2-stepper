@@ -46,11 +46,13 @@ struct Span {
         return sign * (2 * s / (v + __builtin_sqrtf(v2 + a2 * s)));
     }
     double exact_time(uint32_t i) const;
+    double speed(uint32_t i) const;  // X steps per cycle at step i
 };
 
 // Look-ahead planner. It plans X/Y path speed and outputs X steps. The end of the
 // known window is always planned as a stop, so it can stop if no more moves come.
-// The result depends only on the moves, never on when it is called.
+// With begin(), the result depends only on the moves, never on when it is called.
+// With begin_live(), moves can be added as it runs, so it depends on when they arrive.
 class MotionSource {
 public:
     static constexpr uint32_t kWindow = 256;  // moves considered together
@@ -58,7 +60,16 @@ public:
 
     // Runs moves[0..count) in a loop until `total` moves have been planned.
     void begin(const Move* moves, uint32_t count, uint32_t total, const MotionConfig& config);
-    bool next(Span& out);
+    bool next(Span& out);  // false once every move so far has been planned, ending in a stop
+
+    // Live moves. Each is only fixed when next() needs it, so later moves can still join.
+    void begin_live(const MotionConfig& config);
+    bool add(const Move& move);  // false if the window is full
+    uint32_t waiting() const { return size_; }  // moves that are not fixed yet
+    // Both need next() to have returned false, or clear() to have been called.
+    void restart_clock() { time_ = 0; }
+    void clear();  // drop every move, even one that is partly planned
+
     double end_time() const { return static_cast<double>(time_) / kTimeUnit; }
     uint32_t moves_done() const { return done_; }
 
@@ -68,6 +79,9 @@ private:
         float max_entry2, entry2;  // squared path speeds
     };
     Block& block(uint32_t i) { return blocks_[(first_ + i) % kWindow]; }
+    void reset(const MotionConfig& config);
+    void append(const Move& move);
+    void plan_window();
     void refill();
     bool start_block();
     bool plan_short(const Block& b, float end2);  // false if a phase lasts too long
@@ -81,7 +95,8 @@ private:
     float accel_f_ = 0, accel2_f_ = 0, half_inverse_ = 0, corner_ = 0;
     Block blocks_[kWindow];
     uint32_t first_ = 0, size_ = 0, ready_ = 0;
-    bool have_previous_ = false;
+    uint32_t known_ = 0;  // blocks at the front that were in the last backward pass
+    bool live_ = false, have_previous_ = false;
     float prev_ux_ = 0, prev_uy_ = 0, prev_speed2_ = 0;
     float entry2_ = 0;  // fixed speed at the start of the next block
 
@@ -120,6 +135,12 @@ public:
     }
     // Look-ahead side: fills the queue. Returns false once there is nothing left to add.
     bool feed(MotionSource& source);
+    bool feed_one(MotionSource& source);  // the same, but one span. The queue must not be full
+
+    uint32_t size() const {
+        return head_.load(std::memory_order_acquire) - tail_.load(std::memory_order_acquire);
+    }
+    bool done() const { return done_.load(std::memory_order_acquire); }  // nothing more to add
 
     // Packing side. Once this is true, the next packet can be packed without
     // waiting, and it will be the same packet however far ahead look-ahead is.

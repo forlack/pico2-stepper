@@ -1,6 +1,72 @@
 #include "a2_packer.hpp"
 
 #include <algorithm>
+#include <cmath>
+
+void StopRamp::begin(const Span& from, uint32_t index, double accel) {
+    const double t = from.time(index), v = from.speed(index);
+    // Steps happen halfway between whole microsteps, so the end is half a step past
+    // the last one. The small allowance keeps a move that is already braking on course.
+    double brake = v * v / (2 * accel);
+    const double distance = std::max(0.0, std::ceil(brake - 0.5 - 1e-3)) + 0.5;
+    brake = std::min(brake, distance);
+    const double wait = distance - brake;  // at constant speed, less than one step
+    const double slow = brake > 0 ? v * v / (2 * brake) : accel;
+    const double start = t + (v > 0 ? wait / v : 0), end = start + v / slow;
+    const uint32_t steps = static_cast<uint32_t>(distance + 0.5);
+
+    Span& first = spans_[0];
+    first = {};
+    first.count = 1;
+    first.dir = from.dir;
+    first.fast = true;
+    first.step_time = v > 0 ? static_cast<float>(1 / v) : 1;
+    first.from = t;
+    first.from_cycles = static_cast<int64_t>(t);
+    first.sign = 1;
+    first.spacing = first.step_time;
+
+    Span& ramp = spans_[1];
+    ramp = {};
+    ramp.count = steps - 1;
+    ramp.dir = from.dir;
+    ramp.fast = end - start <= 1.5e7 && distance <= 1024;  // the same limits as look-ahead
+    if (ramp.fast) {  // worked out backwards from the stop
+        ramp.from = end;
+        ramp.from_cycles = static_cast<int64_t>(end);
+        ramp.sign = -1;
+        ramp.a2 = static_cast<float>(2 * slow);
+        ramp.first = static_cast<float>(distance - 1);
+        ramp.spacing = -1;
+    } else {
+        ramp.t0 = start;
+        ramp.v0 = v;
+        ramp.accel = -slow;
+        ramp.s0 = 1 - wait;
+        ramp.ds = 1;
+    }
+    count_ = steps > 1 ? 2 : 1;
+    next_ = 0;
+}
+
+bool StopRamp::next(Span& out) {
+    if (next_ >= count_) return false;
+    out = spans_[next_++];
+    return true;
+}
+
+uint32_t StopRamp::steps() const {
+    return count_ == 0 ? 0 : count_ == 1 ? 1 : 1 + spans_[1].count;
+}
+
+void A2Packer::rewind(const Mark& mark) {
+    span_.count = index_ = 0;
+    have_next_time_ = false;
+    guess_ = 1;
+    late_ = mark.late;
+    when_ = mark.when;
+    last_ideal_ = mark.last_ideal;
+}
 
 void A2Packer::begin(const MotionConfig& c, uint32_t packet_overhead) {
     span_ = {};
@@ -12,7 +78,7 @@ void A2Packer::begin(const MotionConfig& c, uint32_t packet_overhead) {
     limit_ = static_cast<int32_t>(c.tolerance);
     min_period_ = static_cast<int32_t>(c.min_gap);
     longest_ = static_cast<int32_t>(std::min<double>(c.max_packet_time, 1 << 28));
-    when_ = 0;
+    when_ = last_ideal_ = 0;
     have_next_time_ = false;
 }
 
@@ -39,6 +105,7 @@ void A2Packer::catch_up(LinearPacket& out) {
         n *= 2;
     }
     late_ += n;
+    last_ideal_ = static_cast<int64_t>(span_.time(index_ + n - 1));
     out = {n, static_cast<uint32_t>(min_period_), span_.dir};
     when_ += overhead_ + int64_t(min_period_) * n;
     advance(n);
@@ -73,7 +140,7 @@ bool A2Packer::next(Source& source, LinearPacket& out) {
     const int64_t wait = next_time() - base;
     if (wait > (1 << 28)) {  // a very long wait gets its own packet
         out = {1, static_cast<uint32_t>(std::min<int64_t>(wait, 4000000000)), dir};
-        when_ = base + out.period;
+        when_ = last_ideal_ = base + out.period;
         advance(1);
         return true;
     }
@@ -85,7 +152,9 @@ bool A2Packer::next(Source& source, LinearPacket& out) {
 
     const int32_t longest = longest_;
     Periods periods{min_period_, 1 << 29};
-    int32_t previous = -static_cast<int32_t>(overhead_);
+    // Using the last step's scheduled time would make the gap, and so the limit,
+    // too small whenever that step was late.
+    int32_t previous = static_cast<int32_t>(last_ideal_ - base);
     uint32_t n = 0, piece = std::max<uint32_t>(1, guess_), largest = 1, spans = 0;
     bool shrinking = false;
 
@@ -199,9 +268,11 @@ bool A2Packer::next(Source& source, LinearPacket& out) {
                                     periods.high);
     out = {n, static_cast<uint32_t>(period), dir};
     when_ = base + int64_t(period) * count;
+    last_ideal_ = base + previous;
     guess_ = std::min(largest, max_count_);
     return true;
 }
 
 template bool A2Packer::next(MotionSource&, LinearPacket&);
 template bool A2Packer::next(SpanQueue&, LinearPacket&);
+template bool A2Packer::next(StopRamp&, LinearPacket&);

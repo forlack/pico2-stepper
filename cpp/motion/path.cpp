@@ -11,11 +11,42 @@ double Span::exact_time(uint32_t i) const {
     return t0 + 2 * s / (v0 + std::sqrt(std::max(0.0, v0 * v0 + 2 * accel * s)));
 }
 
+double Span::speed(uint32_t i) const {
+    if (step_time > 0) return 1 / static_cast<double>(step_time);
+    if (fast) {
+        const float s = first + static_cast<float>(i) * spacing;
+        return std::sqrt(std::max(0.0f, v2 + a2 * s)) / std::fabs(spacing);
+    }
+    return std::sqrt(std::max(0.0, v0 * v0 + 2 * accel * (s0 + i * ds))) / ds;
+}
+
 void MotionSource::begin(const Move* moves, uint32_t count, uint32_t total,
                          const MotionConfig& c) {
     moves_ = moves;
     count_ = count;
     total_ = total;
+    live_ = false;
+    reset(c);
+}
+
+void MotionSource::begin_live(const MotionConfig& c) {
+    moves_ = nullptr;
+    count_ = total_ = 0;
+    live_ = true;
+    reset(c);
+}
+
+void MotionSource::clear() {
+    first_ = size_ = ready_ = known_ = 0;
+    have_previous_ = false;
+    entry2_ = 0;
+    phase_ = 3;
+    last_phase_ = 2;
+    steps_ = used_ = 0;
+    x_ = position_ = 0;
+}
+
+void MotionSource::reset(const MotionConfig& c) {
     clock_ = c.clock_hz;
     accel_ = c.accel / (clock_ * clock_);
     accel_f_ = static_cast<float>(accel_);
@@ -24,49 +55,60 @@ void MotionSource::begin(const Move* moves, uint32_t count, uint32_t total,
     // Klipper's junction deviation: corner_speed^2 * (sqrt(2) - 1) / accel
     const double corner = c.corner_speed / clock_;
     corner_ = static_cast<float>(corner * corner * (std::sqrt(2.0) - 1));  // deviation * accel
-    loaded_ = done_ = first_ = size_ = ready_ = 0;
-    have_previous_ = false;
-    entry2_ = 0;
-    time_ = x_ = position_ = 0;
-    phase_ = 3;
-    last_phase_ = 2;
-    steps_ = used_ = 0;
+    loaded_ = done_ = 0;
+    time_ = 0;
+    clear();
 }
 
-void MotionSource::refill() {
-    const float clock = static_cast<float>(clock_), corner = corner_, accel2 = accel2_f_;
-    const uint32_t known = size_;  // these were in the last pass too
-    while (size_ < kWindow && loaded_ < total_) {
-        const Move& m = moves_[loaded_++ % count_];
-        const float length = std::sqrt(m.dx * m.dx + m.dy * m.dy);
-        if (length < 1e-6f || m.speed <= 0) continue;
-        Block& b = block(size_++);
-        const float speed = m.speed / clock, scale = 1 / length;
-        b = {length, m.dx * scale, m.dy * scale, m.dx, speed * speed, 0, 0};
-        if (have_previous_) {
-            const float dot = b.ux * prev_ux_ + b.uy * prev_uy_;
-            float limit = std::min(prev_speed2_, b.speed2);
-            if (dot < 0.999999f) {
-                const float half = std::sqrt(std::max(0.0f, 0.5f * (1 + dot)));
-                limit = std::min(limit, half < 1e-4f ? 0.0f : corner * half / (1 - half));
-            }
-            b.max_entry2 = limit;
+void MotionSource::append(const Move& m) {
+    const float length = std::sqrt(m.dx * m.dx + m.dy * m.dy);
+    if (length < 1e-6f || m.speed <= 0) return;
+    Block& b = block(size_++);
+    const float speed = m.speed / static_cast<float>(clock_), scale = 1 / length;
+    b = {length, m.dx * scale, m.dy * scale, m.dx, speed * speed, 0, 0};
+    if (have_previous_) {
+        const float dot = b.ux * prev_ux_ + b.uy * prev_uy_;
+        float limit = std::min(prev_speed2_, b.speed2);
+        if (dot < 0.999999f) {
+            const float half = std::sqrt(std::max(0.0f, 0.5f * (1 + dot)));
+            limit = std::min(limit, half < 1e-4f ? 0.0f : corner_ * half / (1 - half));
         }
-        have_previous_ = true;
-        prev_ux_ = b.ux;
-        prev_uy_ = b.uy;
-        prev_speed2_ = b.speed2;
+        b.max_entry2 = limit;
     }
-    // Work backwards from a stop at the end of the window.
+    have_previous_ = true;
+    prev_ux_ = b.ux;
+    prev_uy_ = b.uy;
+    prev_speed2_ = b.speed2;
+}
+
+// Works backwards from a stop at the end of the window.
+void MotionSource::plan_window() {
     float exit2 = 0;
     for (uint32_t i = size_; i-- > 0;) {
         Block& b = block(i);
-        exit2 = std::min(b.max_entry2, exit2 + accel2 * b.length);
+        exit2 = std::min(b.max_entry2, exit2 + accel2_f_ * b.length);
         // If this speed is the same as last time, so is every one before it.
-        if (i < known && exit2 == b.entry2) break;
+        if (i < known_ && exit2 == b.entry2) break;
         b.entry2 = exit2;
     }
+    known_ = size_;
+}
+
+void MotionSource::refill() {
+    if (live_) {  // fix one move at a time. Adding moves later can only raise its end speed
+        if (known_ != size_) plan_window();
+        ready_ = std::min<uint32_t>(size_, 1);
+        return;
+    }
+    while (size_ < kWindow && loaded_ < total_) append(moves_[loaded_++ % count_]);
+    plan_window();
     ready_ = loaded_ < total_ ? std::min(size_, kGroup) : size_;
+}
+
+bool MotionSource::add(const Move& move) {
+    if (size_ == kWindow) return false;
+    append(move);
+    return true;
 }
 
 bool MotionSource::plan_short(const Block& b, float end2) {
@@ -123,6 +165,7 @@ bool MotionSource::start_block() {
     first_ = (first_ + 1) % kWindow;
     --size_;
     --ready_;
+    if (known_) --known_;
     ++done_;
 
     // Floats are accurate enough for short moves. Up to 2,000 microsteps, they put some
@@ -277,14 +320,19 @@ bool MotionSource::next_long(Span& out) {
 }
 
 bool SpanQueue::feed(MotionSource& source) {
-    if (done_.load(std::memory_order_relaxed)) return false;
-    uint32_t head = head_.load(std::memory_order_relaxed);
-    while (head - tail_.load(std::memory_order_acquire) < kSize) {
-        if (!source.next(slots_[head % kSize])) {
-            done_.store(true, std::memory_order_release);
-            return false;
-        }
-        head_.store(++head, std::memory_order_release);
+    while (head_.load(std::memory_order_relaxed) - tail_.load(std::memory_order_acquire) < kSize) {
+        if (!feed_one(source)) return false;
     }
+    return !done_.load(std::memory_order_relaxed);
+}
+
+bool SpanQueue::feed_one(MotionSource& source) {
+    if (done_.load(std::memory_order_relaxed)) return false;
+    const uint32_t head = head_.load(std::memory_order_relaxed);
+    if (!source.next(slots_[head % kSize])) {
+        done_.store(true, std::memory_order_release);
+        return false;
+    }
+    head_.store(head + 1, std::memory_order_release);
     return true;
 }
