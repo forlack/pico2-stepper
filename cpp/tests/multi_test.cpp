@@ -17,7 +17,7 @@
 #define CHECK(x) do { if (!(x)) { printf("FAIL line %d: %s  [%s]\n", __LINE__, #x, what.c_str()); exit(1); } } while (0)
 
 constexpr double kClock = 150e6;
-constexpr uint32_t kOverhead = 6;
+constexpr uint32_t kOverhead = 8;  // the same as multi/multi.pio
 constexpr int64_t kMs = 150000;
 static thread_local std::string what;
 

@@ -1,0 +1,11 @@
+Pico: {'type': 'status', 'firmware': 'multi_bench', 'driver_off': True, 'moves': 1000, 'atomics_ok': True, 'planner_bytes': 112704}
+Idle loop cycles: [6020.019, 6020.008]
+G-code: 2048 moves, median 3.8 microsteps, 281 moves/s at 1x
+
+Planning only, no pulses. 40,000 moves, 3 runs each
+G-code (X and Y, with E following)
+      one   23,664 moves/s (1.00x)  work  5,926 cycles/move ( +0.0%)  split 100% /   0%  longest job  419.2 us
+    fixed   47,347 moves/s (2.00x)  work  5,921 cycles/move ( -0.1%)  split  51% /  49%  longest job  424.9 us
+  dynamic   46,559 moves/s (1.97x)  work  6,047 cycles/move ( +2.0%)  split  50% /  50%  longest job  425.7 us
+
+ALL PASSED. Saved to multi_plan_gcode.json

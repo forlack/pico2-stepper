@@ -100,6 +100,21 @@ between them through `SpanQueue`. It plans X/Y paths but **outputs X only**.
 | C | same as B, sent as one delay per step | `next_quad` | DMA + PIO `abc_delay` |
 | D | interval/add/count, 12 bytes | `next_int`, Klipper-style | CYCCNT + SysTick interrupt per step |
 
+## Several axes (`cpp/motion/multi_axis.*`, `cpp/multi`): not in the motor firmware
+
+- One look-ahead fills one queue of planned moves, which every axis reads. Each axis packs
+  its own steps. Idle axes get wait packets of up to 10 ms.
+- Look-ahead and each axis's packing are jobs (up to 8 moves or 4 packets) that one core
+  claims at a time. In dynamic, either core takes any job, usually for the axis with the
+  least packed. Each axis's DMA interrupt stays on one core.
+- A packet only uses moves that start within 12 ms, and at most 128 new ones. An axis ends
+  when the path ends inside that window. Neither depends on which core does the work.
+- Stop pauses jobs and output, takes back unsent packets, and brakes every axis along the
+  path from one time, just after everything already sent.
+- `cpp/multi` starts all four axes on the same cycle. If PIO has no packet to start, it
+  raises an interrupt. Unless that axis has finished, one write stops all four.
+- `tests/multi_test.cpp` checks this on the PC, including live moves and threads.
+
 ### How A2 packs steps
 
 Let `base` be the last scheduled step plus the 4-cycle packet overhead. For step k of a

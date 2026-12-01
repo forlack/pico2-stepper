@@ -1,0 +1,19 @@
+Pico: {'type': 'status', 'firmware': 'multi_bench', 'driver_off': True, 'moves': 2048, 'atomics_ok': True, 'planner_bytes': 112704}
+Idle loop cycles: [6020.008, 6020.008]
+G-code: 2048 moves, median 3.8 microsteps, 281 moves/s at 1x
+
+Real pulses on four axes, 10 us limit
+G-code (X and Y, with E following): at 8,000 moves/s
+      one    7,589 moves/s  CPU  29.4% +   0.0%  longest job  298.5 us  longest check   952.0 us  DMA interrupt  0.6 us  pulses 144,369 (0 delayed for the shortest gap)  timing spread 1 cycles
+    fixed    7,589 moves/s  CPU  15.3% +  14.4%  longest job  302.5 us  longest check   538.9 us  DMA interrupt  0.6 us  pulses 144,369 (0 delayed for the shortest gap)  timing spread 1 cycles
+  dynamic    7,589 moves/s  CPU  14.8% +  15.6%  longest job  302.7 us  longest check   530.4 us  DMA interrupt  0.6 us  pulses 144,369 (0 delayed for the shortest gap)  timing spread 1 cycles
+G-code (X and Y, with E following): top speed with fast pulses (0.5 us, at least 1 us apart)
+      one   28,848 moves/s  CPU  99.8% +   0.0%  longest job  547.5 us  longest check 17098.3 us  DMA interrupt  0.6 us  pulses 521,364 (15 delayed for the shortest gap)  timing spread 1 cycles  LIMIT: ran out of steps
+    fixed   54,632 moves/s  CPU  97.5% +  87.8%  longest job  674.7 us  longest check 36647.9 us  DMA interrupt  0.6 us  pulses 1,060,739 (269 delayed for the shortest gap)  timing spread 1 cycles  LIMIT: ran out of steps
+  dynamic   57,991 moves/s  CPU  99.7% +  98.9%  longest job  788.1 us  longest check 51384.1 us  DMA interrupt  0.7 us  pulses 1,146,915 (326 delayed for the shortest gap)  timing spread 1 cycles  LIMIT: ran out of steps
+G-code (X and Y, with E following): top speed with normal pulses (3 us, at least 6 us apart)
+      one   19,041 moves/s  CPU  61.1% +   0.0%  longest job  593.7 us  longest check  6829.6 us  DMA interrupt  0.8 us  pulses 612,328 (586 delayed for the shortest gap)  timing spread 1 cycles  LIMIT: pulses too close
+    fixed   19,041 moves/s  CPU  32.7% +  26.9%  longest job  414.0 us  longest check  2851.5 us  DMA interrupt  0.6 us  pulses 612,328 (586 delayed for the shortest gap)  timing spread 1 cycles  LIMIT: pulses too close
+  dynamic   19,041 moves/s  CPU  29.4% +  31.6%  longest job  427.6 us  longest check  3389.0 us  DMA interrupt  0.6 us  pulses 612,328 (586 delayed for the shortest gap)  timing spread 1 cycles  LIMIT: pulses too close
+
+ALL PASSED. Saved to multi_speed_gcode.json

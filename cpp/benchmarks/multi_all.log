@@ -1,0 +1,110 @@
+Pico: {'type': 'status', 'firmware': 'multi_bench', 'driver_off': True, 'moves': 1000, 'atomics_ok': True, 'planner_bytes': 112704}
+Idle loop cycles: [6020.019, 6020.008]
+
+Quick check at 2,000 moves/s: every pulse counted, and the last 4,096 per axis timed
+equal
+      one    1,982 moves/s  CPU   6.7% +   0.0%  longest job  126.5 us  longest check   256.2 us  DMA interrupt  0.6 us  pulses 6,146 (0 delayed for the shortest gap)  timing spread 1 cycles
+    fixed    1,982 moves/s  CPU   3.9% +   3.1%  longest job  127.7 us  longest check   214.2 us  DMA interrupt  0.6 us  pulses 6,146 (0 delayed for the shortest gap)  timing spread 1 cycles
+  dynamic    1,982 moves/s  CPU   3.2% +   4.1%  longest job  127.7 us  longest check   246.2 us  DMA interrupt  0.6 us  pulses 6,146 (0 delayed for the shortest gap)  timing spread 1 cycles
+one busy axis (X)
+      one    1,996 moves/s  CPU   4.5% +   0.0%  longest job  132.9 us  longest check   289.5 us  DMA interrupt  0.6 us  pulses 1,591 (0 delayed for the shortest gap)  timing spread 1 cycles
+    fixed    1,996 moves/s  CPU   3.2% +   1.6%  longest job  132.2 us  longest check   178.5 us  DMA interrupt  0.6 us  pulses 1,591 (0 delayed for the shortest gap)  timing spread 1 cycles
+  dynamic    1,996 moves/s  CPU   1.8% +   3.2%  longest job  133.0 us  longest check   191.9 us  DMA interrupt  0.6 us  pulses 1,591 (0 delayed for the shortest gap)  timing spread 1 cycles
+print (X and Y, some E)
+      one    1,990 moves/s  CPU   5.0% +   0.0%  longest job  125.2 us  longest check   189.8 us  DMA interrupt  0.6 us  pulses 3,205 (0 delayed for the shortest gap)  timing spread 1 cycles
+    fixed    1,990 moves/s  CPU   3.0% +   2.3%  longest job  128.0 us  longest check   168.3 us  DMA interrupt  0.6 us  pulses 3,205 (0 delayed for the shortest gap)  timing spread 1 cycles
+  dynamic    1,990 moves/s  CPU   2.2% +   3.4%  longest job  128.8 us  longest check   172.5 us  DMA interrupt  0.6 us  pulses 3,205 (0 delayed for the shortest gap)  timing spread 1 cycles
+two busy on one fixed core (X and Z)
+      one    1,990 moves/s  CPU   4.9% +   0.0%  longest job  128.8 us  longest check   231.6 us  DMA interrupt  0.6 us  pulses 3,085 (0 delayed for the shortest gap)  timing spread 1 cycles
+    fixed    1,990 moves/s  CPU   3.8% +   1.4%  longest job  128.1 us  longest check   226.2 us  DMA interrupt  0.6 us  pulses 3,085 (0 delayed for the shortest gap)  timing spread 1 cycles
+  dynamic    1,990 moves/s  CPU   2.3% +   3.2%  longest job  129.2 us  longest check   173.4 us  DMA interrupt  0.6 us  pulses 3,085 (0 delayed for the shortest gap)  timing spread 1 cycles
+
+Planning only, no pulses. 40,000 moves, 3 runs each
+equal
+      one   37,522 moves/s (1.00x)  work  3,920 cycles/move ( +0.0%)  split 100% /   0%  longest job  745.8 us
+    fixed   61,050 moves/s (1.63x)  work  4,001 cycles/move ( +2.1%)  split  60% /  40%  longest job  571.4 us
+  dynamic   73,489 moves/s (1.96x)  work  4,009 cycles/move ( +2.3%)  split  50% /  50%  longest job  847.3 us
+one busy axis (X)
+      one   53,705 moves/s (1.00x)  work  2,741 cycles/move ( +0.0%)  split 100% /   0%  longest job  702.0 us
+    fixed   69,919 moves/s (1.30x)  work  2,786 cycles/move ( +1.6%)  split  76% /  24%  longest job  716.5 us
+  dynamic  105,052 moves/s (1.96x)  work  2,807 cycles/move ( +2.4%)  split  50% /  50%  longest job  919.9 us
+print (X and Y, some E)
+      one   49,779 moves/s (1.00x)  work  2,954 cycles/move ( +0.0%)  split 100% /   0%  longest job  661.3 us
+    fixed   77,222 moves/s (1.55x)  work  3,010 cycles/move ( +1.9%)  split  63% /  37%  longest job  573.9 us
+  dynamic   97,449 moves/s (1.96x)  work  3,023 cycles/move ( +2.3%)  split  50% /  50%  longest job  854.6 us
+two busy on one fixed core (X and Z)
+      one   50,254 moves/s (1.00x)  work  2,926 cycles/move ( +0.0%)  split 100% /   0%  longest job  661.3 us
+    fixed   61,051 moves/s (1.21x)  work  2,966 cycles/move ( +1.4%)  split  81% /  19%  longest job  675.6 us
+  dynamic   98,395 moves/s (1.96x)  work  2,994 cycles/move ( +2.3%)  split  50% /  50%  longest job  845.1 us
+
+Stop, then one axis running out of steps, at 8,000 moves/s
+  equal, one: 15 stops, pulses match positions on every axis. Braking starts after 5.9 to 11.6 ms, and Stop's planning takes up to 47 us
+  equal, fixed: 15 stops, pulses match positions on every axis. Braking starts after 5.9 to 11.7 ms, and Stop's planning takes up to 64 us
+  equal, dynamic: 15 stops, pulses match positions on every axis. Braking starts after 6.0 to 11.7 ms, and Stop's planning takes up to 80 us
+  print (X and Y, some E), one: 15 stops, pulses match positions on every axis. Braking starts after 6.2 to 14.9 ms, and Stop's planning takes up to 40 us
+  print (X and Y, some E), fixed: 15 stops, pulses match positions on every axis. Braking starts after 6.2 to 15.0 ms, and Stop's planning takes up to 346 us
+  print (X and Y, some E), dynamic: 15 stops, pulses match positions on every axis. Braking starts after 6.2 to 15.0 ms, and Stop's planning takes up to 64 us
+  one: axis 0 ran out 120.4 ms in, and all four stopped 0.57 us later. Last pulses within 66 us of each other
+  one: axis 1 ran out 120.2 ms in, and all four stopped 0.66 us later. Last pulses within 46 us of each other
+  one: axis 2 ran out 122.6 ms in, and all four stopped 0.74 us later. Last pulses within 197 us of each other
+  one: axis 3 ran out 122.0 ms in, and all four stopped 0.75 us later. Last pulses within 250 us of each other
+  fixed: axis 0 ran out 120.4 ms in, and all four stopped 0.57 us later. Last pulses within 66 us of each other
+  fixed: axis 1 ran out 120.2 ms in, and all four stopped 0.67 us later. Last pulses within 46 us of each other
+  fixed: axis 2 ran out 122.6 ms in, and all four stopped 0.75 us later. Last pulses within 197 us of each other
+  fixed: axis 3 ran out 122.0 ms in, and all four stopped 0.76 us later. Last pulses within 250 us of each other
+  dynamic: axis 0 ran out 120.4 ms in, and all four stopped 0.57 us later. Last pulses within 66 us of each other
+  dynamic: axis 1 ran out 120.2 ms in, and all four stopped 0.67 us later. Last pulses within 46 us of each other
+  dynamic: axis 2 ran out 122.6 ms in, and all four stopped 0.75 us later. Last pulses within 197 us of each other
+  dynamic: axis 3 ran out 122.0 ms in, and all four stopped 0.76 us later. Last pulses within 250 us of each other
+
+Real pulses on four axes, 10 us limit
+equal: at 8,000 moves/s
+      one    7,995 moves/s  CPU  23.3% +   0.0%  longest job  377.5 us  longest check   725.7 us  DMA interrupt  0.6 us  pulses 81,920 (0 delayed for the shortest gap)  timing spread 1 cycles
+    fixed    7,995 moves/s  CPU  14.1% +   9.5%  longest job  383.5 us  longest check   542.1 us  DMA interrupt  0.6 us  pulses 81,920 (0 delayed for the shortest gap)  timing spread 1 cycles
+  dynamic    7,995 moves/s  CPU  12.1% +  12.1%  longest job  382.1 us  longest check   442.0 us  DMA interrupt  0.6 us  pulses 81,920 (0 delayed for the shortest gap)  timing spread 1 cycles
+equal: top speed with fast pulses (0.5 us, at least 1 us apart)
+      one   37,957 moves/s  CPU  99.6% +   0.0%  longest job  750.1 us  longest check  6642.7 us  DMA interrupt  0.7 us  pulses 388,741 (0 delayed for the shortest gap)  timing spread 1 cycles  LIMIT: ran out of steps
+    fixed   63,084 moves/s  CPU  99.9% +  64.3%  longest job 1197.9 us  longest check 1961916.0 us  DMA interrupt  0.6 us  pulses 646,025 (0 delayed for the shortest gap)  timing spread 1 cycles  LIMIT: ran out of steps
+  dynamic   75,624 moves/s  CPU  99.6% +  99.7%  longest job 1182.3 us  longest check 52545.5 us  DMA interrupt  0.6 us  pulses 774,440 (0 delayed for the shortest gap)  timing spread 1 cycles  LIMIT: ran out of steps
+equal: top speed with normal pulses (3 us, at least 6 us apart)
+      one   37,957 moves/s  CPU  99.6% +   0.0%  longest job  745.4 us  longest check  6642.7 us  DMA interrupt  0.7 us  pulses 388,741 (0 delayed for the shortest gap)  timing spread 1 cycles  LIMIT: ran out of steps
+    fixed   63,084 moves/s  CPU  99.9% +  64.4%  longest job 1187.6 us  longest check 1961753.4 us  DMA interrupt  0.6 us  pulses 646,025 (0 delayed for the shortest gap)  timing spread 1 cycles  LIMIT: ran out of steps
+  dynamic   75,624 moves/s  CPU  99.6% +  99.7%  longest job 1181.8 us  longest check 45620.4 us  DMA interrupt  0.6 us  pulses 774,440 (0 delayed for the shortest gap)  timing spread 1 cycles  LIMIT: ran out of steps
+one busy axis (X): at 8,000 moves/s
+      one    8,002 moves/s  CPU  16.0% +   0.0%  longest job  407.6 us  longest check   927.6 us  DMA interrupt  0.6 us  pulses 21,696 (0 delayed for the shortest gap)  timing spread 1 cycles
+    fixed    8,002 moves/s  CPU  12.1% +   4.3%  longest job  409.7 us  longest check   734.5 us  DMA interrupt  0.6 us  pulses 21,696 (0 delayed for the shortest gap)  timing spread 1 cycles
+  dynamic    8,002 moves/s  CPU   7.5% +   9.3%  longest job  416.4 us  longest check   516.1 us  DMA interrupt  0.6 us  pulses 21,696 (0 delayed for the shortest gap)  timing spread 1 cycles
+one busy axis (X): top speed with fast pulses (0.5 us, at least 1 us apart)
+      one   54,097 moves/s  CPU  99.5% +   0.0%  longest job 1320.0 us  longest check 13368.2 us  DMA interrupt  0.7 us  pulses 146,750 (0 delayed for the shortest gap)  timing spread 1 cycles  LIMIT: ran out of steps
+    fixed   71,503 moves/s  CPU  99.3% +  32.6%  longest job 1242.3 us  longest check 113541.7 us  DMA interrupt  0.7 us  pulses 193,927 (0 delayed for the shortest gap)  timing spread 1 cycles  LIMIT: ran out of steps
+  dynamic  105,660 moves/s  CPU  98.8% +  99.2%  longest job 1276.4 us  longest check 99196.7 us  DMA interrupt  0.6 us  pulses 286,714 (0 delayed for the shortest gap)  timing spread 1 cycles  LIMIT: ran out of steps
+one busy axis (X): top speed with normal pulses (3 us, at least 6 us apart)
+      one   54,097 moves/s  CPU  99.5% +   0.0%  longest job 1320.3 us  longest check 13367.9 us  DMA interrupt  0.6 us  pulses 146,750 (0 delayed for the shortest gap)  timing spread 1 cycles  LIMIT: ran out of steps
+    fixed   71,503 moves/s  CPU  99.3% +  32.6%  longest job 1242.2 us  longest check 113538.7 us  DMA interrupt  0.6 us  pulses 193,927 (0 delayed for the shortest gap)  timing spread 1 cycles  LIMIT: ran out of steps
+  dynamic   82,204 moves/s  CPU  75.2% +  79.1%  longest job 1302.5 us  longest check 13376.6 us  DMA interrupt  0.7 us  pulses 223,050 (0 delayed for the shortest gap)  timing spread 1 cycles  LIMIT: pulses too close
+print (X and Y, some E): at 8,000 moves/s
+      one    7,997 moves/s  CPU  17.5% +   0.0%  longest job  351.1 us  longest check   726.4 us  DMA interrupt  0.6 us  pulses 42,560 (0 delayed for the shortest gap)  timing spread 1 cycles
+    fixed    7,997 moves/s  CPU  11.1% +   6.7%  longest job  354.9 us  longest check   523.3 us  DMA interrupt  0.6 us  pulses 42,560 (0 delayed for the shortest gap)  timing spread 1 cycles
+  dynamic    7,997 moves/s  CPU   8.8% +   9.5%  longest job  357.2 us  longest check   527.8 us  DMA interrupt  0.6 us  pulses 42,560 (0 delayed for the shortest gap)  timing spread 1 cycles
+print (X and Y, some E): top speed with fast pulses (0.5 us, at least 1 us apart)
+      one   50,468 moves/s  CPU  99.6% +   0.0%  longest job 1203.2 us  longest check 12393.1 us  DMA interrupt  0.7 us  pulses 268,516 (0 delayed for the shortest gap)  timing spread 1 cycles  LIMIT: ran out of steps
+    fixed   78,857 moves/s  CPU  99.4% +  56.6%  longest job 1166.8 us  longest check 126812.7 us  DMA interrupt  0.6 us  pulses 419,549 (0 delayed for the shortest gap)  timing spread 1 cycles  LIMIT: ran out of steps
+  dynamic   99,957 moves/s  CPU  99.9% +  99.9%  longest job 1164.8 us  longest check 93020.6 us  DMA interrupt  0.6 us  pulses 531,798 (0 delayed for the shortest gap)  timing spread 1 cycles  LIMIT: ran out of steps
+print (X and Y, some E): top speed with normal pulses (3 us, at least 6 us apart)
+      one   50,468 moves/s  CPU  99.6% +   0.0%  longest job 1203.4 us  longest check 12378.6 us  DMA interrupt  0.7 us  pulses 268,516 (0 delayed for the shortest gap)  timing spread 1 cycles  LIMIT: ran out of steps
+    fixed   78,857 moves/s  CPU  99.4% +  56.5%  longest job 1166.6 us  longest check 119239.4 us  DMA interrupt  0.6 us  pulses 419,549 (0 delayed for the shortest gap)  timing spread 1 cycles  LIMIT: ran out of steps
+  dynamic   82,227 moves/s  CPU  80.2% +  84.4%  longest job 1175.4 us  longest check 29745.8 us  DMA interrupt  0.7 us  pulses 437,476 (0 delayed for the shortest gap)  timing spread 1 cycles  LIMIT: pulses too close
+two busy on one fixed core (X and Z): at 8,000 moves/s
+      one    7,997 moves/s  CPU  17.3% +   0.0%  longest job  351.0 us  longest check   689.4 us  DMA interrupt  0.6 us  pulses 40,960 (0 delayed for the shortest gap)  timing spread 1 cycles
+    fixed    7,997 moves/s  CPU  13.9% +   3.6%  longest job  350.3 us  longest check   556.0 us  DMA interrupt  0.6 us  pulses 40,960 (0 delayed for the shortest gap)  timing spread 1 cycles
+  dynamic    7,997 moves/s  CPU   9.5% +   8.6%  longest job  352.2 us  longest check   411.6 us  DMA interrupt  0.6 us  pulses 40,960 (0 delayed for the shortest gap)  timing spread 1 cycles
+two busy on one fixed core (X and Z): top speed with fast pulses (0.5 us, at least 1 us apart)
+      one   51,177 moves/s  CPU  99.8% +   0.0%  longest job 1191.5 us  longest check 12846.7 us  DMA interrupt  0.6 us  pulses 262,034 (0 delayed for the shortest gap)  timing spread 1 cycles  LIMIT: ran out of steps
+    fixed   63,086 moves/s  CPU  99.5% +  24.0%  longest job 1108.0 us  longest check 441804.3 us  DMA interrupt  0.6 us  pulses 323,025 (0 delayed for the shortest gap)  timing spread 1 cycles  LIMIT: ran out of steps
+  dynamic   99,957 moves/s  CPU  98.0% + 100.0%  longest job 1165.0 us  longest check 145885.0 us  DMA interrupt  0.6 us  pulses 511,806 (0 delayed for the shortest gap)  timing spread 1 cycles  LIMIT: ran out of steps
+two busy on one fixed core (X and Z): top speed with normal pulses (3 us, at least 6 us apart)
+      one   51,177 moves/s  CPU  99.8% +   0.0%  longest job 1191.4 us  longest check 12846.6 us  DMA interrupt  0.7 us  pulses 262,034 (0 delayed for the shortest gap)  timing spread 1 cycles  LIMIT: ran out of steps
+    fixed   63,086 moves/s  CPU  99.5% +  24.0%  longest job 1108.1 us  longest check 441788.9 us  DMA interrupt  0.6 us  pulses 323,025 (0 delayed for the shortest gap)  timing spread 1 cycles  LIMIT: ran out of steps
+  dynamic   82,227 moves/s  CPU  94.9% +  68.2%  longest job 1183.7 us  longest check 51468.1 us  DMA interrupt  0.6 us  pulses 421,030 (0 delayed for the shortest gap)  timing spread 1 cycles  LIMIT: pulses too close
+
+ALL PASSED. Saved to multi_all.json

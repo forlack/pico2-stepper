@@ -97,6 +97,17 @@ Full tables are in `cpp/benchmarks/RESULTS_A2.md`.
 24. Run Pico tests one at a time, from one script. Separate commands can overlap if they
     move to the background, and their results can't be trusted.
 
+- **Test Stop after one axis has finished.** In the several-axis planner, that could make
+  an axis read old moves and add 167 million steps. 1,434 random stops missed it. It was
+  found by reading the code, and fixed before it ran on the Pico. Now 810 stops test it.
+- **Packets must not depend on when a core learns something.** An axis's end waits did,
+  until its end was decided from the path alone.
+- **Matching the plan isn't enough, because the plan can have late steps.** Count those too.
+- **Check the test's own exit code.** A notification's exit code can come from a later command.
+- Rounding in the several-axis planner put steps at most 0.0007 microsteps past the limit, or
+  0.0039 while braking (60 seeds). Planned and exact times differed by at most 0.13 us in one
+  move. All axes share planned times, so they don't drift apart.
+
 ## Klipper
 
 - Its host does look-ahead, pressure advance, input shaping, kinematics and compression. Its

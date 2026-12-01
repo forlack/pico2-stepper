@@ -99,6 +99,16 @@ choose others. With `--gcode`, it also tests how fast the G-code can run. The la
 results are in `benchmarks/RESULTS_A2_LOOKAHEAD.md`. Earlier ones, with D, are in
 `benchmarks/RESULTS_A2.md` and `benchmarks/RESULTS_ABC.md`.
 
+## Four-axis benchmark
+
+Separate firmware with the driver always off. **Motor power off, and nothing connected to
+GP6-GP13.** The results are in `benchmarks/RESULTS_MULTI.md`.
+
+    ./multi/build.sh flash
+    python3 multi/bench_multi.py all                        # about 14 minutes
+    python3 multi/bench_multi.py speed --gcode FILE.gcode   # about 4 minutes
+    ./build.sh flash && python3 tests/hardware_test.py      # put the motor firmware back
+
 ## Control
 
 `batch_us` can be 500 to 100000. Batches over 20000 are for experiments: speed

@@ -1,0 +1,64 @@
+.pio_version 0
+
+; One axis. Two words per packet:
+;   word 1 = dir | step << 1 | (count - 1) << 2    step = 0 makes it a wait, with no pulses
+;   word 2 = delay L
+; ISR is preloaded with the high delay H, and STEP is high for H + 2 cycles.
+;   step period = L + H + 5, wait = L + 3
+;   packet overhead = 8 cycles, before the first step or the wait
+; It sets IRQ flag (state machine number) if there's no packet to start. That adds a
+; cycle, but only once this axis has finished or run out. Set up MOV STATUS so it's all
+; ones when the TX FIFO is empty.
+.program step_axis
+.side_set 1
+.wrap_target
+public start:
+    mov y, status    side 0
+    jmp !y ready     side 0
+    irq set 0 rel    side 0
+ready:
+    pull block       side 0
+    out pins, 1      side 0
+    out y, 1         side 0
+    out x, 30        side 0
+    pull block       side 0
+    jmp !y pause     side 0
+step:
+    mov y, osr       side 0
+low:
+    jmp y-- low      side 0
+    mov y, isr       side 1
+high:
+    jmp y-- high     side 1
+    jmp x-- step     side 0
+.wrap
+pause:
+    mov y, osr       side 0
+paused:
+    jmp y-- paused   side 0
+    jmp start        side 0
+
+; Records the time of every rising edge. X counts down once every 2 cycles. Each edge
+; also takes 3 uncounted cycles:
+;   time of edge k = 2 * (X at the start - value) + 3 * k
+.program edge_times
+.wrap_target
+hi:
+    jmp x-- hi2
+hi2:
+    jmp pin hi
+public lo:
+    jmp pin rise
+    jmp x-- lo
+rise:
+    mov isr, x
+    push noblock
+.wrap
+
+.program edge_counter
+.wrap_target
+again:
+    wait 0 pin 0
+    wait 1 pin 0
+    jmp x-- again
+.wrap
