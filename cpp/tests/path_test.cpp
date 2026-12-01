@@ -1,12 +1,15 @@
 // Joined moves, tested against a simulated clock, queue and output.
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
 #include <memory>
+#include <mutex>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "path_planner.hpp"
@@ -206,6 +209,145 @@ static std::vector<Line> random_lines(std::mt19937& g, int kind) {
     return lines;
 }
 
+// Two cores as two threads, as in the motor firmware: one adds moves, feeds look-ahead
+// and stops, and the other packs. A mutex stands in for the firmware's lock. There's no
+// clock here, so this is about races, and whether the motion is right. Run it with
+// -fsanitize=thread too.
+static void test_two_cores(std::mt19937& g) {
+    auto planner = std::make_unique<PathPlanner>(uint32_t(kClock), kOverhead);
+    PathPlanner& p = *planner;
+    int stops = 0, cancels = 0, segments = 0, waits = 0, early = 0;
+    for (int run = 0; run < 600; ++run) {
+        const auto lines = random_lines(g, run % 3);
+        Options o;
+        o.accel = std::vector<double>{5000, 20000, 50000, 200000}[g() % 4];
+        o.limit_us = std::vector<double>{1, 2, 5, 10, 25}[g() % 5];
+        const int kind = g() % 4;  // 0 and 1: to the end, 2: stop, 3: cancel, as in an underrun
+        const uint32_t start_moves = std::vector<uint32_t>{1, 32}[g() % 2];
+        const int keep = g() % 30;          // packets that haven't been sent
+        const int trigger = g() % 200 + 1;  // packets made before the stop or cancel
+        const unsigned seed = g();
+        what = "two cores " + std::to_string(run) + " kind " + std::to_string(kind);
+
+        std::mutex lock;
+        struct Queued { Packet packet; bool forward; PathPlanner::Mark mark; };
+        std::deque<Queued> ring;  // everything here is protected by the lock
+        Result r;
+        double step_time = 0;
+        bool running = false, finished = false;
+        int made = 0;
+        int64_t sent_position = 0;
+        uint64_t sent_steps = 0;
+        const auto send = [&](size_t leave) {
+            while (ring.size() > leave) {
+                const Queued& q = ring.front();
+                step_time += kOverhead;
+                for (uint32_t i = 0; i < q.packet.count; ++i) {
+                    step_time += q.packet.period_cycles;
+                    r.segments.back().push_back({step_time / kClock, q.forward ? 1 : -1});
+                }
+                sent_position += q.forward ? q.packet.count : -int64_t(q.packet.count);
+                sent_steps += q.packet.count;
+                ring.pop_front();
+            }
+        };
+        p.begin(o.accel, o.limit_us, kMinPeriod, true);
+
+        std::thread packing([&] {
+            std::mt19937 random(seed);
+            for (;;) {
+                {
+                    std::lock_guard<std::mutex> guard(lock);
+                    if (!running) {
+                        if (p.waiting() && (p.finished() || p.waiting() >= start_moves)) {
+                            p.start_segment();
+                            running = true;
+                            step_time = 0;
+                            r.segments.emplace_back();
+                        } else if (p.finished() && !p.waiting()) {
+                            finished = true;
+                            return;
+                        }
+                    }
+                    if (running) {
+                        for (int i = 0; i < 8 && p.segment_active(); ++i) {
+                            if (!p.can_pack()) {
+                                ++waits;
+                                break;
+                            }
+                            Queued q{{}, false, p.mark(false)};
+                            if (!p.next(q.packet, q.forward)) break;
+                            CHECK(q.mark.valid && q.packet.period_cycles >= kMinPeriod);
+                            ring.push_back(q);
+                            if (++made == trigger && kind == 3) {
+                                p.cancel();
+                                finished = true;
+                                return;
+                            }
+                        }
+                        if (p.segment_active()) {
+                            send(keep);
+                        } else {
+                            send(0);
+                            running = false;
+                        }
+                    }
+                }
+                if (random() % 8 == 0) std::this_thread::sleep_for(std::chrono::microseconds(random() % 40));
+                else std::this_thread::yield();
+            }
+        });
+
+        // Core 0
+        std::mt19937 random(seed + 1);
+        size_t next_line = 0;
+        bool stopped = false;
+        for (;;) {
+            {
+                std::lock_guard<std::mutex> guard(lock);
+                if (finished) break;
+                if (!p.finished() && random() % 3) {
+                    for (int i = random() % 40; i > 0 && next_line < lines.size(); --i) {
+                        if (!p.add(lines[next_line].steps, lines[next_line].speed)) break;
+                        ++next_line;
+                    }
+                    if (next_line == lines.size()) p.finish();
+                }
+                if (kind == 2 && !stopped && made >= trigger) {
+                    stopped = true;
+                    ++stops;
+                    if (!running) {
+                        p.cancel();
+                    } else if (!ring.empty()) {
+                        const auto mark = ring.front().mark;
+                        ring.clear();
+                        p.stop(mark);
+                    } else {
+                        p.stop(p.mark());
+                    }
+                }
+            }
+            for (int i = random() % 60; i > 0 && p.feed_ahead(); --i) {}
+            if (random() % 8 == 0) std::this_thread::sleep_for(std::chrono::microseconds(random() % 40));
+            else std::this_thread::yield();
+        }
+        packing.join();
+        CHECK(!p.feed_ahead());
+        if (kind == 3 && made >= trigger) {
+            ++cancels;
+            continue;  // it ends suddenly, so there's nothing more to check
+        }
+        CHECK(p.position() == sent_position && p.planned_steps() == sent_steps && !p.late_steps());
+        check_motion(r, o, 20000);
+        if (!stopped) CHECK(next_line == lines.size() && sent_position == total(lines));
+        else early += sent_steps < [&] { uint64_t n = 0; for (auto& l : lines) n += std::abs(l.steps); return n; }();
+        segments += r.segments.size();
+    }
+    printf("two cores: 600 runs, %d segments, %d stops (%d cut the job short), %d cancels, "
+           "packing waited %d times\n", segments, stops, early, cancels, waits);
+    CHECK(stops > 80 && early > 50 && cancels > 80 && waits > 100);
+}
+
 int main() {
     // Short lines must take as long as one long move, and not slow down at joins.
     for (int length : {4000, 80, 16, 8, 1}) {
@@ -338,5 +480,6 @@ int main() {
     printf("%d random runs (%d had stalls) and %d stops (%d cut the job short) passed\n", runs, stalls,
            stops, stopped_early);
     CHECK(stalls > 50 && stopped_early > stops / 3);
+    test_two_cores(g);
     printf("path tests passed\n");
 }
