@@ -242,6 +242,7 @@ def main():
         pico.ok("zero")
         position = 0
         pico.settings(accel=50000)
+        # The single move runs after 0.1 s, even without "join end".
         moves = [(20, 5000)] if waiting else [(100000, 5000)] * 2
         pico.begin()
         pico.add(moves)
@@ -252,6 +253,7 @@ def main():
         took = time.monotonic() - started
         check(f, moves, "host_timeout")
         assert f["position_certain"] and 0.9 < took < 1.6, (took, f)
+        assert not waiting or f["emitted_steps"] == 20, f
         print(f"No commands{' while waiting for moves' if waiting else ''}: "
               f"stopped after {took:.2f} s, {f['emitted_steps']} steps")
 

@@ -157,6 +157,7 @@ private:
 
     bool joined_ = false;
     bool segment_running_ = false;
+    uint64_t first_waiting_us_ = 0;  // when a move arrived and none were waiting
     bool prefilling_ = false;        // plan the first queue before any output
     MoveResult stop_reason_ = MoveResult::Stopped;
     uint32_t segments_ = 0;

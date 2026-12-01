@@ -335,6 +335,7 @@ const char* PioBatchStepper::add_joined(const JoinedMove* moves, uint32_t count)
             return "bad joined move";
         }
     }
+    if (!path_.waiting()) first_waiting_us_ = time_us_64();
     for (uint32_t i = 0; i < count; ++i) path_.add(moves[i].steps, moves[i].speed);
     return nullptr;
 }
@@ -483,7 +484,8 @@ PioBatchStepper::Output PioBatchStepper::check_output(bool all_sent) {
 
 void PioBatchStepper::tick_joined() {
     if (!segment_running_) {
-        if (path_.waiting() && (path_.finished() || path_.waiting() >= config::kStartMoves)) {
+        if (path_.waiting() && (path_.finished() || path_.free_moves() == 0 ||
+                                time_us_64() - first_waiting_us_ >= config::kStartDelayUs)) {
             start_segment();
         } else {
             if (path_.finished() && !path_.waiting()) {

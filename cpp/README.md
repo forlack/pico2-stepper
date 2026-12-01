@@ -52,7 +52,10 @@ switches and dashboard don't match.
     ./build.sh test     # planner tests on this computer
     ./build.sh flash    # build and flash. Turn motor power off first
     python3 tests/hardware_test.py   # dry run. Turn motor power off first
-    python3 tests/joined_test.py     # joined moves, about 4 minutes. Same rules
+    python3 tests/joined_test.py     # joined moves, about 4 minutes. Add --cores 2. Same rules
+    python3 tests/compare_cores.py   # one core or two, about 4 minutes. Same rules
+    python3 tests/gcode_test.py      # the G-code reader. No Pico needed
+    python3 tests/gcode_hardware_test.py FILE.gcode   # the real dashboard and Pico. Same rules
     python3 tests/compare_packing.py # CPU and Stop delay, about 3 minutes. Same rules
 
 ## Step-rate benchmark
@@ -111,12 +114,13 @@ it takes back packets that have not been sent yet. Normal packing takes about 30
 the end, Stop, or late moves. They always use A2, with the `accel`, `limit_us` and `queue_us`
 settings. The `speed`, `start` and `a2` settings aren't used.
 
-    join begin
+    join begin               # or give an acceleration: join begin 50000
     j 400 8000 400 8000      # up to 16 moves: STEPS SPEED. Lines must be under 96 characters
     join end                 # no more moves
 
 Replies include `free_moves`, the space left out of 256. Don't send more moves than that, or
-the whole line is refused. Motion starts once 32 moves are waiting, or after `join end`.
+the whole line is refused. Motion starts when the queue is full, 100 ms after the first move, or after
+`join end`. `set cores 2` uses both cores, but one is best for one motor (the default).
 **Send any command at least once a second, or the motor stops** (`host_timeout`). Single
 moves don't have this timeout. Joined moves haven't been tested on a motor.
 
@@ -141,6 +145,26 @@ firmware defaults, which are in microsteps/s, so check the RPM before moving.
 The dashboard estimates each move's batches, time and memory, and shows how full
 the queue is. The Pico always reserves 1,024 bytes for the queue (128 batches of
 8 bytes) and reuses it, so a longer move doesn't need more.
+
+#### G-code
+
+Type it in or open a file, then click **Check** and **Run**. X is the only axis.
+
+| Code | What it does |
+|---|---|
+| `G0` / `G1 X.. F..` | Move. F is mm/min and stays set. Before any F, G0 uses max speed, but G1 needs an F |
+| `G90` / `G91` | Absolute or relative positions |
+| `G92 X0` (or `G10 L20 X0`) | Call the current position X0, for this run only |
+| `G4 P500` / `G4 S0.5` | Pause, in milliseconds or seconds |
+| `G21`, `M2`, `M30` | Millimetres, and the end of the program |
+
+- **You can change max speed, max acceleration and mm per turn.** They're saved, and apply
+  to the next run. Faster moves are slowed down, and Check shows which lines. They don't
+  affect single moves.
+- Anything else is an error, and nothing runs. **X only** skips other axes, M codes and `$`
+  commands, so you can try files for bigger machines.
+- Run needs the driver on. **Test run** needs it off, and the motor won't move.
+- At 30 mm per turn, `F1000` is 33 RPM and `F45000` is 1,500 RPM. Use 1/16 for short lines.
 
 ### Terminal
 

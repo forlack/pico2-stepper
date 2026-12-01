@@ -30,7 +30,7 @@
 - It runs from RAM. A2 refills stop planning after 500 us, and also do the DMA interrupt's
   work. Otherwise back-to-back refills can hold up that interrupt, and output runs dry.
 
-### Joined moves (one axis, one core)
+### Joined moves (one axis)
 
     join begin, j STEPS SPEED ..., join end
     USB -> MotionSource (look-ahead) -> SpanQueue -> A2Packer -> RAM ring -> DMA -> PIO
@@ -41,7 +41,8 @@
   move is only fixed when its steps are needed, so later moves can still join it.
 - **The newest known move always ends in a stop.** If moves arrive late, the motor stops
   smoothly. A **segment** is motion from rest to rest. The next one starts once output has
-  finished and 32 moves are waiting, or after `join end`. Output waits for a full queue or
+  finished and the queue is full, 100 ms have passed since the first move arrived, or
+  `join end` was sent. Output waits for a full queue or
   a fully planned segment.
 - **Stop** takes back unsent packets and uses the state saved before the first of them
   (`Mark`). It brakes in the current direction without using look-ahead. There's always
@@ -51,8 +52,25 @@
   counter is now on `pio1`, which made room for this program.
 - The Pico counts pulses, not direction. It records each change of direction as packets
   are sent (`turns_`), so the position is right through reversals, Stop and Abort.
+- **Two cores (`set cores 2`, off by default):** core 0 does USB and look-ahead. Core 1 does
+  packing, refills and the DMA interrupt (`DMA_IRQ_1`). Commands stay on core 0.
+  - `MotionLock` keeps out the other core, as well as interrupts. **Never take it twice.**
+  - `feed_ahead()` runs on core 0 **without the lock**. Stop, errors and new segments call
+    `pause_feeding()` before they change look-ahead's data.
+  - Core 1 waits (`can_pack()`) until look-ahead is far enough ahead.
 - If no command arrives for 1 second, it brakes to a stop (`host_timeout`). This includes
   while it waits for moves, but not single moves.
+
+### G-code (`cpp/gcode.py`, `cpp/dashboard.py`)
+
+- `gcode.py` turns text into jobs: joined moves in whole microsteps, each followed by a
+  pause. It works from exact positions, so rounding never adds up. Any line it can't
+  follow is an error. **X only** skips other axes, M codes and `$` commands, and counts them.
+- The dashboard sends moves back to back, but never more than the Pico has room for. It
+  asks for the position before each run. Its acceleration goes with `join begin`, so it
+  doesn't change the single-move setting. **G-code can't turn the driver on.**
+- **Test run** uses dry run. When it ends, the Pico's position count goes back to what it
+  was. Without that, the next real move could go the wrong way.
 
 ## Benchmark firmware (`cpp/abc`): separate, and the driver is always off
 

@@ -22,8 +22,10 @@ constexpr uint32_t kCommitUs = 5000;
 // last packet can go over, so keep this well below kRefillPeriodUs.
 constexpr uint32_t kMaxPlanUs = 500;
 
-// Joined moves: start once this many are waiting, or when there are no more to come.
-constexpr uint32_t kStartMoves = 32;
+// Joined moves: start when the queue is full, there are no more to come, or this long
+// after the first move arrived. Starting sooner with a few tiny moves could finish
+// them all before the rest arrive, so the motor would start, stop and start again.
+constexpr uint32_t kStartDelayUs = 100000;
 constexpr uint32_t kMinJoinedQueueUs = 10000;
 // Joined moves: slow down and stop if no command arrives for this long.
 constexpr uint32_t kHostTimeoutUs = 1000000;

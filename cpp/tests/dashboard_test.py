@@ -206,7 +206,7 @@ def test_gcode():
     set_text(app, "G1 X3000 F99999")
     app.check_gcode()
     saved = json.loads(dashboard.CONFIG.read_text())
-    assert saved["gcode"] == dict(max_speed=100, max_accel=600, mm_per_turn=30)
+    assert saved["gcode"] == dict(max_speed=100, max_accel=600, mm_per_turn=30, cores=1)
     assert saved["microsteps"] == 4 and "100.0 mm/s (200 RPM)" in result()
     for name, value in (("max_speed", "0"), ("max_speed", "nan"), ("max_speed", "abc"),
                         ("max_speed", "5626"), ("max_accel", "-1"), ("max_accel", "75001"),
@@ -234,17 +234,21 @@ def test_gcode():
     assert sum(steps for steps, _ in fake.moved) == 0 and len(fake.moved) == 1501
     assert abs(fake.moved[0][1] - 50 * 800 / 30) < 0.01  # F3000 is 50 mm/s
     assert abs(fake.moved[-1][1] - 50 * 800 / 30) < 0.01  # G0 keeps using F3000
+    assert fake.params["cores"] == 1
     assert abs(fake.begin_accel - 16000) < 0.01 and fake.params["accel"] == accel
     assert all(len(c) <= 95 for c in fake.commands)
 
-    # Run just after Zero position uses the new position.
+    # Run just after Zero position uses the new position. Two cores is saved.
+    app.cores.set("2")
+    app._save_config()
+    assert json.loads(dashboard.CONFIG.read_text())["gcode"]["cores"] == 2
     fake.position = 5000
     set_text(app, "G0 X30")
     pump(root, lambda: app.status["position"] == 5000)
     app.zero_button.invoke()
     app.run_button.invoke()
     pump(root, lambda: progress() == "Finished" and app.gcode_run is None and fake.position)
-    assert fake.position == 800, fake.position
+    assert fake.position == 800 and fake.params["cores"] == 2, fake.position
 
     # Stop and Abort while moving, pausing, and before it starts.
     long = "G91\n" + "G0 X1\n" * 3000
@@ -310,7 +314,7 @@ def test_gcode():
     fake = FakePico()
     fake.position = 400
     root, app = open_app(fake)
-    assert app.gcode_vars["max_speed"].get() == "100"  # saved earlier
+    assert app.gcode_vars["max_speed"].get() == "100" and app.cores.get() == "2"  # saved
     set_text(app, "G91\n" + "G0 X1\n" * 300)
     app.test_run.set(True)
     app._refresh()
@@ -352,9 +356,10 @@ def test_gcode():
     app.load_gcode(path.parent / "missing.gcode")
     assert "Can't open" in app.log_box.get("1.0", "end")
     close(root, app)
-    dashboard.CONFIG.write_text('{"gcode": {"max_speed": "x", "max_accel": -1, "mm_per_turn": true}}')
+    dashboard.CONFIG.write_text('{"gcode": {"max_speed": "x", "max_accel": -1, "mm_per_turn": true, "cores": 7}}')
     root, app = open_app(FakePico())
     assert [v.get() for v in app.gcode_vars.values()] == ["450", "600", "30"]
+    assert app.cores.get() == "1"
     close(root, app)
     dashboard.CONFIG.unlink()
 

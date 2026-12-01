@@ -2,8 +2,10 @@
 """Runs the real dashboard with a real Pico, using test runs. The driver stays off, and
 this blocks every command that could turn it on. Needs a display.
 
-Usage: python3 tests/gcode_hardware_test.py [FILE.gcode]   (the file runs as X only)
+Usage: python3 tests/gcode_hardware_test.py [FILE.gcode] [--cores 2]
+(the file runs as X only)
 """
+import argparse
 import json
 import sys
 import tempfile
@@ -25,6 +27,10 @@ def safe_send(self, command, callback=None):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("file", nargs="?")
+    parser.add_argument("--cores", choices=("1", "2"), default="1")
+    args = parser.parse_args()
     dashboard.Link.send = safe_send
     folder = tempfile.TemporaryDirectory()
     dashboard.CONFIG = Path(folder.name) / "settings.json"  # not the real one
@@ -38,6 +44,7 @@ def main():
     app.zero_button.invoke()
     pump(root, lambda: app.status["position"] == 0 and not app.status["dry"])
     accel = app.vars["accel"].get()
+    app.cores.set(args.cores)
     app.test_run.set(True)
     app._refresh()
     finished = []
@@ -70,6 +77,7 @@ def main():
         # Each job ends at its last step, half a step before the estimate's stop.
         assert moving <= (estimate - pauses) * 1.10 + 0.01
         assert segments == len(finished), "it ran out of moves"
+        assert all(m["cores"] == int(args.cores) for m in finished), finished
         # The motor didn't move, so the position goes back to where it was.
         pump(root, lambda: app.status["position"] == 0 and not app.status["dry"])
         assert not app.status["enabled"]
@@ -87,11 +95,11 @@ def main():
     run("1 mm reversals", "G1 F12000\n" + "G1 X1\nG1 X0\n" * 50,
         100 * 107, accel=3000)
     run("1,500 RPM", "G0 X1500\nG0 X0", 2 * 160000, accel=3000, speed=750)
-    if len(sys.argv) > 1:
+    if args.file:
         app.x_only.set(True)
-        text = Path(sys.argv[1]).read_text()
+        text = Path(args.file).read_text()
         program = dashboard.gcode.parse(text, 3200 / 30, 450, 0, True)
-        run(f"{Path(sys.argv[1]).name}, X only"[:34], text,
+        run(f"{Path(args.file).name}, X only"[:34], text,
             sum(abs(steps) for steps, _speed in program.moves))
         app.x_only.set(False)
 
@@ -132,7 +140,7 @@ def main():
     s = app.status
     assert not s["enabled"] and not s["moving"] and not s["dry"] and s["position"] == 0, s
     close(root, app)
-    print("ALL PASSED. Driver was never enabled.")
+    print(f"ALL PASSED on {args.cores} core(s). Driver was never enabled.")
 
 
 if __name__ == "__main__":

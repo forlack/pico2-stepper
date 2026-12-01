@@ -205,6 +205,7 @@ class App:
             value = saved.get(name)
             good = type(value) in (int, float) and math.isfinite(value) and value > 0
             self.gcode_vars[name] = tk.StringVar(value=f"{value if good else default:.10g}")
+        self.cores = tk.StringVar(value="2" if saved.get("cores") == 2 else "1")
         self.x_only = tk.BooleanVar(value=False)
         self.test_run = tk.BooleanVar(value=False)
         self.microstep_choice = tk.StringVar(value=self._microstep_name())
@@ -245,7 +246,7 @@ class App:
         config = self._load_config()
         config["microsteps"] = self.microsteps
         try:
-            config["gcode"] = self.read_limits()
+            config["gcode"] = {**self.read_limits(), "cores": int(self.cores.get())}
         except ValueError:
             pass  # keep the last good ones
         try:
@@ -436,6 +437,12 @@ class App:
             self.gcode_rates[name].grid(row=row, column=2, sticky="w")
             self.gcode_vars[name].trace_add("write", lambda *_: self._show_gcode_limits())
         self._show_gcode_limits()
+        row = len(GCODE_SETTINGS)
+        ttk.Label(limits, text="Pico cores to use").grid(row=row, column=0, sticky="w", pady=2)
+        cores = ttk.Combobox(limits, textvariable=self.cores, values=("1", "2"),
+                             state="readonly", width=10)
+        cores.grid(row=row, column=1, padx=8)
+        cores.bind("<<ComboboxSelected>>", lambda _event: self._save_config())
 
         editor = ttk.Frame(panel)
         editor.grid(row=1, sticky="nsew", pady=8)
@@ -897,6 +904,7 @@ class App:
             self._end_gcode(run, f"Not started: {error}")
             return
         commands = [f"set {name} {value:.10g}" for name, value in settings.items()]
+        commands.append(f"set cores {self.cores.get()}")
         if run.test:
             commands.insert(0, "dry on")
             self.dry_by_us = True

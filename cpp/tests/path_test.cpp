@@ -39,7 +39,7 @@ struct Options {
     double quiet = 0;       // chance per millisecond that moves stop arriving for a while
     int quiet_ms = 0;
     int64_t stop_at = -1;   // milliseconds. -1 = never
-    uint32_t start_moves = 32;
+    int start_ms = 100;     // after the first move arrives
     uint32_t seed = 1;
 };
 
@@ -57,6 +57,7 @@ static Result simulate(const std::vector<Line>& lines, const Options& o) {
     int64_t now = 0, start = 0, committed = 0, queued = 0, out_position = 0, stop_time = 0;
     uint64_t out_steps = 0;
     int quiet = 0;
+    int64_t first_waiting = 0;
     double step_time = 0;  // schedule time of the newest step sent, in cycles
     bool running = false;
 
@@ -68,6 +69,7 @@ static Result simulate(const std::vector<Line>& lines, const Options& o) {
         else if (o.quiet > 0 && std::uniform_real_distribution<>(0, 1)(random) < o.quiet) quiet = o.quiet_ms;
         if (!quiet && !p.finished() && ms % o.every_ms == 0) {
             for (int i = 0; i < o.per_ms && next_line < lines.size(); ++i) {
+                if (!p.waiting()) first_waiting = ms;
                 if (!p.add(lines[next_line].steps, lines[next_line].speed)) break;
                 ++next_line;
                 ++r.added;
@@ -91,7 +93,8 @@ static Result simulate(const std::vector<Line>& lines, const Options& o) {
         // Refill
         const int64_t played = running ? now - start : 0;
         if (running && !p.segment_active() && ring.empty() && played >= committed) running = false;
-        if (!running && p.waiting() && (p.finished() || p.waiting() >= o.start_moves)) {
+        if (!running && p.waiting() && (p.finished() || !p.free_moves() ||
+                                        ms - first_waiting >= o.start_ms)) {
             p.start_segment();
             running = true;
             start = now;
@@ -464,7 +467,7 @@ int main() {
         double length = 0;
         for (const auto& s : full.segments) if (!s.empty()) length += s.back().t;
         for (int k = 0; k < 4; ++k) {
-            o.stop_at = int64_t(std::uniform_real_distribution<>(0, length * 1000 + 20)(g));
+            o.stop_at = int64_t(std::uniform_real_distribution<>(0, length * 1000 + 120)(g));
             what = "stop " + std::to_string(i) + " at " + std::to_string(o.stop_at) + " ms, accel " +
                    std::to_string(int(o.accel)) + " limit " + std::to_string(o.limit_us);
             const Result r = simulate(lines, o);

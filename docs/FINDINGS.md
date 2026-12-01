@@ -90,6 +90,12 @@ Full tables are in `cpp/benchmarks/RESULTS_A2.md`.
 20. Test look-ahead accuracy with joined moves and reversals, not just single moves.
 21. Check that a test really ran. A Stop test once measured -398 ms because the moves
     never started.
+22. **Starting joined moves after a set number of moves can fail**, because tiny moves
+    finish before more arrive. Wait for a full queue, the end of the job, or 100 ms.
+23. Repeat a comparison before choosing. Two cores seemed better because they hid lesson
+    22's problem. It happened on one core in all 20 runs, and not once after the fix.
+24. Run Pico tests one at a time, from one script. Separate commands can overlap if they
+    move to the background, and their results can't be trusted.
 
 ## Klipper
 
