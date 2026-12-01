@@ -5,7 +5,8 @@ dynamic cap, joined moves, two cores for them (an option) and **G-code in the da
 
 ## Paused here
 
-The user is stopping for now, after trying G-code on the motor (steps in `HANDOFF.md`).
+The user is stopping for now. They ran normal packing, A2, G-code and both core settings on
+the motor, and said it all works fine. The detailed comparisons below have not been reported.
 Don't start anything below unless they ask.
 
 **Several axes (done as a PC simulation and a Pico benchmark).** Results are in
