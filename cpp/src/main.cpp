@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "config.hpp"
 #include "hardware/clocks.h"
 #include "pico/bootrom.h"
 #include "pico/stdlib.h"
@@ -22,6 +23,7 @@ const char* result_name(MoveResult r) {
         case MoveResult::Aborted: return "aborted";
         case MoveResult::Underrun: return "underrun";
         case MoveResult::CountMismatch: return "count_mismatch";
+        case MoveResult::HostTimeout: return "host_timeout";
     }
     return "unknown";
 }
@@ -32,11 +34,14 @@ void print_status(PioBatchStepper& motor, const char* type) {
     printf("{\"type\":\"%s\",\"moving\":%s,\"enabled\":%s,\"dry\":%s,\"position\":%lld,"
            "\"position_certain\":%s,\"planned_speed\":%.1f,\"planned_steps\":%lu,"
            "\"emitted_steps\":%lu,\"planned_us\":%llu,\"elapsed_us\":%llu,"
-           "\"queued_packets\":%lu,\"planned_packets\":%lu,\"late_steps\":%lu,\"result\":\"%s\"}\n",
+           "\"queued_packets\":%lu,\"planned_packets\":%lu,\"late_steps\":%lu,\"joined\":%s,"
+           "\"free_moves\":%lu,\"segments\":%lu,\"dir_pin\":%d,\"result\":\"%s\"}\n",
            type, b(s.moving), b(s.enabled), b(s.dry_run), s.position, b(s.position_certain),
            s.planned_speed, (unsigned long)s.planned_steps, (unsigned long)s.emitted_steps,
            s.planned_us, s.elapsed_us, (unsigned long)s.queued_packets,
-           (unsigned long)s.planned_packets, (unsigned long)s.late_steps, result_name(s.result));
+           (unsigned long)s.planned_packets, (unsigned long)s.late_steps, b(s.joined),
+           (unsigned long)s.free_moves, (unsigned long)s.segments, s.dir_pin ? 1 : 0,
+           result_name(s.result));
 }
 
 void print_params() {
@@ -104,9 +109,44 @@ const char* set_param(const char* name, const char* text) {
     return nullptr;
 }
 
+// Joined moves use the accel, limit_us and queue_us settings.
+//   join begin | join end | j STEPS SPEED [STEPS SPEED ...]
+void handle_joined(PioBatchStepper& motor, bool moves) {
+    const char* error = nullptr;
+    if (moves) {
+        PioBatchStepper::JoinedMove list[16];
+        uint32_t count = 0;
+        while (const char* steps = strtok(nullptr, " \t")) {
+            double speed;
+            if (count == 16 || !parse_steps(steps, list[count].steps) ||
+                !parse_number(strtok(nullptr, " \t"), speed) || speed < 1 || speed > 150000) {
+                reply("usage: j STEPS SPEED [STEPS SPEED ...], speed 1..150000");
+                return;
+            }
+            list[count++].speed = speed;
+        }
+        error = count ? motor.add_joined(list, count) : "no moves";
+    } else {
+        const char* action = strtok(nullptr, " \t");
+        if (action && !strcmp(action, "begin")) {
+            error = motor.begin_joined(params.accel, params.limit_us, queue_us);
+        } else if (action && !strcmp(action, "end")) {
+            error = motor.end_joined();
+        } else {
+            error = "usage: join begin|end";
+        }
+    }
+    if (error) reply(error);
+    else printf("{\"type\":\"joined\",\"free_moves\":%lu}\n", (unsigned long)motor.status().free_moves);
+}
+
 void handle(PioBatchStepper& motor, char* line) {
     const char* cmd = strtok(line, " \t");
     if (!cmd) return;
+    if (!strcmp(cmd, "j") || !strcmp(cmd, "join")) {
+        handle_joined(motor, cmd[1] == 0);
+        return;
+    }
     const char* a = strtok(nullptr, " \t");
     const char* b = strtok(nullptr, " \t");
     const char* c = strtok(nullptr, " \t");
@@ -202,7 +242,7 @@ void handle(PioBatchStepper& motor, char* line) {
         }
     } else if (is("help")) {
         printf("{\"type\":\"help\",\"commands\":\"status | params | set NAME VALUE | enable | "
-               "disable | dry on/off | move N | move_const N | bench PERIOD STEPS [fast/fastpad] | spin N [idle] | profile | stop | abort | zero | bootsel\"}\n");
+               "disable | dry on/off | move N | move_const N | join begin/end | j STEPS SPEED ... | bench PERIOD STEPS [fast/fastpad] | spin N [idle] | profile | stop | abort | zero | bootsel\"}\n");
     } else {
         reply("unknown command: try help");
     }
@@ -218,10 +258,12 @@ int main() {
     char line[96];
     size_t length = 0;
     bool overflow = false;
+    uint64_t last_command = 0;
     while (true) {
         const int c = getchar_timeout_us(1000);
         if (c == '\n' || c == '\r') {
             line[length] = 0;
+            last_command = time_us_64();
             if (overflow) reply("line too long");
             else handle(motor, line);
             length = 0;
@@ -229,6 +271,10 @@ int main() {
         } else if (c >= 0) {
             if (length < sizeof(line) - 1) line[length++] = static_cast<char>(c);
             else overflow = true;
+        }
+        // The PC sends the moves, and the user needs it for Stop.
+        if (time_us_64() - last_command > config::kHostTimeoutUs && motor.joined_active()) {
+            motor.stop(MoveResult::HostTimeout);
         }
         if (motor.take_finished()) print_status(motor, "finished");
     }

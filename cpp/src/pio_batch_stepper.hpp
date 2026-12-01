@@ -2,10 +2,11 @@
 #include <cstdint>
 
 #include "hardware/pio.h"
+#include "path_planner.hpp"
 #include "pico/time.h"
 #include "planner.hpp"
 
-enum class MoveResult { None, Complete, Stopped, Aborted, Underrun, CountMismatch };
+enum class MoveResult { None, Complete, Stopped, Aborted, Underrun, CountMismatch, HostTimeout };
 
 struct StepperStatus {
     bool enabled, dry_run, moving, position_certain;
@@ -16,11 +17,14 @@ struct StepperStatus {
     uint32_t queued_packets;
     uint32_t planned_packets;
     uint32_t late_steps;       // A2: steps that could not meet the timing limit
+    bool joined;               // joined moves are being used, even if waiting for some
+    uint32_t free_moves, segments;
+    bool dir_pin;              // the real level on the DIR pin
     MoveResult result;
 };
 
 // Which PIO program makes the pulses. See stepper.pio.
-enum class PulseProgram { WaitAfter, WaitBefore, Fast };
+enum class PulseProgram { WaitAfter, WaitBefore, Joined, Fast };
 
 // Benchmark pulses. Far too fast for a driver, so they are dry run only.
 struct BenchPulse {
@@ -67,7 +71,17 @@ public:
     const char* spin(uint32_t iterations, bool timer_off, SpinResult& out);
     Profile profile();  // since the last move started
     const char* zero();
-    void stop();           // controlled: ramps down. A2 first takes back unsent packets
+
+    // Joined moves. Output starts by itself. begin_joined() stays active, even while
+    // waiting for moves, until end_joined() has been called and they have all finished,
+    // or until stop(), abort() or an error.
+    const char* begin_joined(double accel, double limit_us, uint32_t queue_us);
+    struct JoinedMove { int32_t steps; double speed; };
+    const char* add_joined(const JoinedMove* moves, uint32_t count);  // adds all or none
+    const char* end_joined();
+    bool joined_active();
+
+    void stop(MoveResult reason = MoveResult::Stopped);  // controlled: ramps down. A2 first takes back unsent packets
     void abort();          // immediate: drops queued steps, driver stays enabled
 
     StepperStatus status();
@@ -85,11 +99,21 @@ private:
     void fill(uint32_t max_cycles);
     bool can_commit() const;
     void take_back_unsent();
+    void remove_unsent(uint32_t first);
+    uint64_t played_cycles() const;
+    void tick_joined();
+    void fill_joined(uint32_t max_cycles);
+    void start_segment();
+    void log_direction(const Words& words);
+    int64_t progress(uint32_t edges) const;
+    enum class Output { Running, Ending, Drained, Failed };
+    Output check_output(bool all_sent);
+    void release_dir();
     void start_dma();
     void service_dma();
     void on_dma_done();
     void start_timer();
-    void configure_pulses(const BenchPulse& bench, bool merged);
+    void configure_pulses(const BenchPulse& bench, PulseProgram program);
     void reset_generator();
     void halt(MoveResult result);
     void finish(MoveResult result);
@@ -99,22 +123,40 @@ private:
     uint32_t packet_cycles(const Words& words) const;
 
     static PioBatchStepper* instance_;
-    PIO pio_ = pio0;
-    uint sm_ = 0, counter_sm_ = 0, offset_ = 0, before_offset_ = 0, fast_offset_ = 0;
+    PIO pio_ = pio0, counter_pio_ = pio1;
+    uint sm_ = 0, counter_sm_ = 0, offset_ = 0, before_offset_ = 0, joined_offset_ = 0, fast_offset_ = 0;
     int dma_ = -1;
     uint32_t clock_hz_, high_delay_;
     uint32_t fixed_cycles_;  // step period minus the low delay
     PulseProgram program_ = PulseProgram::WaitAfter;
     Profile profile_{};
+    uint32_t overhead_;      // extra cycles per packet
     Planner planner_;
+    PathPlanner path_;
     repeating_timer_t timer_{};
 
     Words ring_[kRingSize]{};
     Planner::Mark marks_[kRingSize]{};  // A2: the planner just before each packet
+    PathPlanner::Mark joined_marks_[kRingSize]{};
     uint32_t head_ = 0, tail_ = 0, dma_packets_ = 0;  // head/tail run freely
     uint64_t queued_cycles_ = 0, queue_target_cycles_ = 0;
     uint64_t committed_cycles_ = 0;  // A2: all motion sent to DMA in this move
     bool merged_ = false;            // this move uses A2
+
+    bool joined_ = false;
+    bool segment_running_ = false;
+    bool prefilling_ = false;        // plan the first queue before any output
+    MoveResult stop_reason_ = MoveResult::Stopped;
+    uint32_t segments_ = 0;
+    uint64_t planned_before_ = 0, elapsed_before_ = 0;  // earlier segments: cycles, us
+
+    // Each change of direction sent to DMA, so counted edges can be turned into a
+    // position. There can't be more waiting than packets in DMA and PIO (about 9).
+    struct Turn { uint32_t edges; int64_t position; int direction; };
+    static constexpr uint32_t kTurns = 32;
+    Turn turns_[kTurns]{};
+    uint32_t turn_count_ = 0, sent_steps_ = 0;
+    int64_t sent_position_ = 0;
 
     bool enabled_ = false, dry_run_ = false, moving_ = false;
     bool stop_requested_ = false, stall_armed_ = false, drain_check_ = false;

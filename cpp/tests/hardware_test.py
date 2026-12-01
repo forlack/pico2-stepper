@@ -33,7 +33,7 @@ class Pico:
 
     def send(self, command):
         self.s.write((command + "\n").encode())
-        return self.wait_for("ok", "error", "status", "params")
+        return self.wait_for("ok", "error", "status", "params", "joined")
 
     def ok(self, command):
         reply = self.send(command)

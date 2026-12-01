@@ -6,7 +6,9 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
 pico_sdk_init()
 
-add_executable(stepper src/main.cpp src/planner.cpp src/merged_packer.cpp src/pio_batch_stepper.cpp)
+add_executable(stepper src/main.cpp src/planner.cpp src/merged_packer.cpp
+    src/path_planner.cpp motion/path.cpp motion/a2_packer.cpp src/pio_batch_stepper.cpp)
+target_include_directories(stepper PRIVATE ${CMAKE_CURRENT_LIST_DIR}/motion)
 pico_generate_pio_header(stepper ${CMAKE_CURRENT_LIST_DIR}/src/stepper.pio)
 target_compile_options(stepper PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)
 target_link_libraries(stepper PRIVATE pico_stdlib hardware_pio hardware_dma hardware_irq hardware_sync)

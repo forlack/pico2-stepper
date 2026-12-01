@@ -40,6 +40,26 @@ high:
     jmp x-- step     side 0
 .wrap
 
+; Joined moves: like step_before, but word 1 = direction | (step count - 1) << 1.
+; DIR changes before the first low time, so it has that long to settle.
+;   packet overhead = 4 cycles
+.program step_joined
+.side_set 1
+.wrap_target
+    pull block       side 0
+    out pins, 1      side 0
+    out x, 31        side 0
+    pull block       side 0
+step:
+    mov y, osr       side 0
+low:
+    jmp y-- low      side 0
+    mov y, isr       side 1
+high:
+    jmp y-- high     side 1
+    jmp x-- step     side 0
+.wrap
+
 ; BENCHMARK ONLY: shortest loop whose period can still change between packets.
 ; Uses the same packets and has the same 3-cycle packet overhead.
 ;   high time = 1 cycle, step period = L + 3 cycles

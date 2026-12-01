@@ -21,4 +21,10 @@ constexpr uint32_t kCommitUs = 5000;
 // A2: a refill stops planning after this long, so refills don't run back to back. The
 // last packet can go over, so keep this well below kRefillPeriodUs.
 constexpr uint32_t kMaxPlanUs = 500;
+
+// Joined moves: start once this many are waiting, or when there are no more to come.
+constexpr uint32_t kStartMoves = 32;
+constexpr uint32_t kMinJoinedQueueUs = 10000;
+// Joined moves: slow down and stop if no command arrives for this long.
+constexpr uint32_t kHostTimeoutUs = 1000000;
 }  // namespace config
