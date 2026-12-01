@@ -14,8 +14,13 @@ struct StepperStatus {
     uint32_t planned_steps, emitted_steps;
     uint64_t planned_us, elapsed_us;
     uint32_t queued_packets;
+    uint32_t planned_packets;
+    uint32_t late_steps;       // A2: steps that could not meet the timing limit
     MoveResult result;
 };
+
+// Which PIO program makes the pulses. See stepper.pio.
+enum class PulseProgram { WaitAfter, WaitBefore, Fast };
 
 // Benchmark pulses. Far too fast for a driver, so they are dry run only.
 struct BenchPulse {
@@ -81,7 +86,7 @@ private:
     void start_dma();
     void on_dma_done();
     void start_timer();
-    void configure_pulses(const BenchPulse& bench);
+    void configure_pulses(const BenchPulse& bench, bool merged);
     void reset_generator();
     void halt(MoveResult result);
     void finish(MoveResult result);
@@ -92,11 +97,11 @@ private:
 
     static PioBatchStepper* instance_;
     PIO pio_ = pio0;
-    uint sm_ = 0, counter_sm_ = 0, offset_ = 0, fast_offset_ = 0;
+    uint sm_ = 0, counter_sm_ = 0, offset_ = 0, before_offset_ = 0, fast_offset_ = 0;
     int dma_ = -1;
     uint32_t clock_hz_, high_delay_;
     uint32_t fixed_cycles_;  // step period minus the low delay
-    bool fast_program_ = false;
+    PulseProgram program_ = PulseProgram::WaitAfter;
     Profile profile_{};
     Planner planner_;
     repeating_timer_t timer_{};
@@ -110,7 +115,7 @@ private:
     bool finished_event_ = false, position_certain_ = true;
     int direction_ = 1;
     int64_t position_ = 0;
-    uint32_t start_edges_ = 0, emitted_ = 0;
+    uint32_t start_edges_ = 0, emitted_ = 0, planned_packets_ = 0;
     uint64_t start_us_ = 0, elapsed_us_ = 0;
     MoveResult result_ = MoveResult::None;
 };

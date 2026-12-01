@@ -167,7 +167,7 @@ void MergedPacker::next(Packet& out) {
             const double low_slope = periods.low - gap, high_slope = gap - periods.high;
             if (low_slope > 0) shorten(1 - low_lead / low_slope);
             if (high_slope > 0) shorten(1 + high_lead / high_slope);
-            shorten(1 + std::max(0, longest - first) / gap);
+            shorten(1 + std::max<int32_t>(0, longest - first) / gap);
             // Rounding to a whole period can make it slightly shorter.
             int32_t last = first;
             for (; m > 1; m -= 1 + m / 16) {

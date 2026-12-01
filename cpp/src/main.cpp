@@ -32,17 +32,19 @@ void print_status(PioBatchStepper& motor, const char* type) {
     printf("{\"type\":\"%s\",\"moving\":%s,\"enabled\":%s,\"dry\":%s,\"position\":%lld,"
            "\"position_certain\":%s,\"planned_speed\":%.1f,\"planned_steps\":%lu,"
            "\"emitted_steps\":%lu,\"planned_us\":%llu,\"elapsed_us\":%llu,"
-           "\"queued_packets\":%lu,\"result\":\"%s\"}\n",
+           "\"queued_packets\":%lu,\"planned_packets\":%lu,\"late_steps\":%lu,\"result\":\"%s\"}\n",
            type, b(s.moving), b(s.enabled), b(s.dry_run), s.position, b(s.position_certain),
            s.planned_speed, (unsigned long)s.planned_steps, (unsigned long)s.emitted_steps,
-           s.planned_us, s.elapsed_us, (unsigned long)s.queued_packets, result_name(s.result));
+           s.planned_us, s.elapsed_us, (unsigned long)s.queued_packets,
+           (unsigned long)s.planned_packets, (unsigned long)s.late_steps, result_name(s.result));
 }
 
 void print_params() {
     printf("{\"type\":\"params\",\"speed\":%.3f,\"accel\":%.3f,\"start\":%.3f,"
-           "\"batch_us\":%lu,\"queue_us\":%lu,\"batch_steps\":%lu}\n",
+           "\"batch_us\":%lu,\"queue_us\":%lu,\"a2\":%d,\"limit_us\":%.3f,\"batch_steps\":%lu}\n",
            params.speed, params.accel, params.start_speed,
            (unsigned long)params.batch_us, (unsigned long)queue_us,
+           params.merged ? 1 : 0, params.limit_us,
            (unsigned long)params.max_batch_steps);
 }
 
@@ -87,11 +89,17 @@ const char* set_param(const char* name, const char* text) {
     } else if (!strcmp(name, "queue_us")) {
         if (!in(5000, 100000)) return "queue_us range is 5000..100000";
         queue_us = static_cast<uint32_t>(v);
+    } else if (!strcmp(name, "a2")) {  // 0 = normal batches, 1 = A2 packing
+        if (v != 0 && v != 1) return "a2 is 0 or 1";
+        params.merged = v == 1;
+    } else if (!strcmp(name, "limit_us")) {  // A2 only
+        if (!in(1, 25)) return "limit_us range is 1..25";
+        params.limit_us = v;
     } else if (!strcmp(name, "batch_steps")) {  // benchmark only: moves then need dry on
         if (!in(0, 1000000)) return "batch_steps range is 0..1000000 (0 = off)";
         params.max_batch_steps = static_cast<uint32_t>(v);
     } else {
-        return "names: speed accel start batch_us queue_us batch_steps";
+        return "names: speed accel start batch_us queue_us a2 limit_us batch_steps";
     }
     return nullptr;
 }

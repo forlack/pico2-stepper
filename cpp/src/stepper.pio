@@ -22,6 +22,24 @@ low:
     jmp x-- step     side 0
 .wrap
 
+; A2 packing: the same packets, pulses, period and 3-cycle packet overhead as
+; step_batch, but it waits BEFORE each step. The overhead comes before the first step.
+.program step_before
+.side_set 1
+.wrap_target
+    pull block       side 0
+    mov x, osr       side 0
+    pull block       side 0
+step:
+    mov y, osr       side 0
+low:
+    jmp y-- low      side 0
+    mov y, isr       side 1
+high:
+    jmp y-- high     side 1
+    jmp x-- step     side 0
+.wrap
+
 ; BENCHMARK ONLY: shortest loop whose period can still change between packets.
 ; Uses the same packets and has the same 3-cycle packet overhead.
 ;   high time = 1 cycle, step period = L + 3 cycles

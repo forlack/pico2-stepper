@@ -13,7 +13,7 @@
 namespace {
 constexpr uint32_t kPeriodOverhead = 5;  // see stepper.pio
 constexpr uint32_t kFastPeriodOverhead = 3;
-constexpr uint32_t kPacketOverhead = 3;  // the same for both programs
+constexpr uint32_t kPacketOverhead = 3;  // the same for all three programs
 
 // The timer and DMA interrupts have equal priority, so they cannot interrupt
 // each other. Code outside them only has to mask interrupts.
@@ -82,6 +82,7 @@ void PioBatchStepper::init() {
     sm_ = pio_claim_unused_sm(pio_, true);
     counter_sm_ = pio_claim_unused_sm(pio_, true);
     offset_ = pio_add_program(pio_, &step_batch_program);
+    before_offset_ = pio_add_program(pio_, &step_before_program);
     fast_offset_ = pio_add_program(pio_, &step_fast_program);
     reset_generator();
     pio_gpio_init(pio_, config::kStepPin);
@@ -117,9 +118,20 @@ void PioBatchStepper::reset_generator() {
     pio_sm_set_pins_with_mask(pio_, sm_, 0, 1u << config::kStepPin);
     pio_sm_set_consecutive_pindirs(pio_, sm_, config::kStepPin, 1, true);
 
-    const uint offset = fast_program_ ? fast_offset_ : offset_;
-    pio_sm_config c = fast_program_ ? step_fast_program_get_default_config(offset)
-                                    : step_batch_program_get_default_config(offset);
+    uint offset = offset_;
+    pio_sm_config c;
+    switch (program_) {
+        case PulseProgram::WaitBefore:
+            offset = before_offset_;
+            c = step_before_program_get_default_config(offset);
+            break;
+        case PulseProgram::Fast:
+            offset = fast_offset_;
+            c = step_fast_program_get_default_config(offset);
+            break;
+        default:
+            c = step_batch_program_get_default_config(offset);
+    }
     sm_config_set_sideset_pins(&c, config::kStepPin);
     sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_TX);
     sm_config_set_clkdiv_int_frac(&c, 1, 0);
@@ -133,13 +145,15 @@ void PioBatchStepper::reset_generator() {
 }
 
 // Called for every move, so benchmark pulses never carry over to a normal one.
-void PioBatchStepper::configure_pulses(const BenchPulse& bench) {
+void PioBatchStepper::configure_pulses(const BenchPulse& bench, bool merged) {
+    const PulseProgram program = bench.fast ? PulseProgram::Fast
+                               : merged ? PulseProgram::WaitBefore : PulseProgram::WaitAfter;
     const uint32_t high = bench.period ? bench.period / 2 : us_to_cycles(config::kPulseHighUs);
     const uint32_t high_delay = bench.fast ? 0 : high - 2;
     planner_.set_min_period(bench.period ? bench.period
                             : us_to_cycles(config::kPulseHighUs + config::kPulseLowUs));
-    if (fast_program_ != bench.fast || high_delay_ != high_delay) {
-        fast_program_ = bench.fast;
+    if (program_ != program || high_delay_ != high_delay) {
+        program_ = program;
         high_delay_ = high_delay;
         reset_generator();
     }
@@ -193,24 +207,27 @@ const char* PioBatchStepper::move(int32_t steps, const MotionParams& params, uin
         return "period is too short";
     }
 
+    MotionParams plan = params;
+    if (benchmark) plan.merged = false;  // the benchmarks measure the normal packing
+
     // PIO is idle here, so no queued step can see the new direction.
     direction_ = steps > 0 ? 1 : -1;
     gpio_put(config::kDirPin, steps > 0);
     busy_wait_us_32(config::kDirSetupUs);
 
     IrqLock lock;
-    configure_pulses(bench);
+    configure_pulses(bench, plan.merged);
     profile_ = {};
     head_ = tail_ = dma_packets_ = 0;
     queued_cycles_ = 0;
     queue_target_cycles_ = static_cast<uint64_t>(clock_hz_ / 1000000) * queue_us;
     stop_requested_ = stall_armed_ = drain_check_ = finished_event_ = false;
     result_ = MoveResult::None;
-    emitted_ = 0;
+    emitted_ = planned_packets_ = 0;
     elapsed_us_ = 0;
     start_edges_ = read_edges();
     planner_.begin(steps > 0 ? static_cast<uint32_t>(steps) : 0u - static_cast<uint32_t>(steps),
-                   params);
+                   plan);
     moving_ = true;
     // fill() plans the whole first queue (up to about 1 ms) and only then starts
     // DMA, so take the start time afterwards.
@@ -291,6 +308,7 @@ void PioBatchStepper::fill() {
         w = {packet.count - 1, packet.period_cycles - fixed_cycles_};
         queued_cycles_ += packet_cycles(w);
         ++head_;
+        ++planned_packets_;
     }
     start_dma();
 }
@@ -374,7 +392,7 @@ StepperStatus PioBatchStepper::status() {
             planner_.planned_steps(), emitted,
             planner_.planned_cycles() / (clock_hz_ / 1000000),
             moving_ ? time_us_64() - start_us_ : elapsed_us_,
-            head_ - tail_, result_};
+            head_ - tail_, planned_packets_, planner_.late_steps(), result_};
 }
 
 const char* PioBatchStepper::spin(uint32_t iterations, bool timer_off, SpinResult& out) {
