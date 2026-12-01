@@ -15,11 +15,26 @@ void Planner::begin(uint32_t steps, const MotionParams& params) {
     cycles_ = 0;
     v_ = p_.start_speed;
     carry_ = 0;
+    if (p_.merged) {
+        merged_.begin(steps, p_.start_speed, p_.speed, p_.accel, p_.limit_us, min_period_);
+    }
 }
 
 bool Planner::next(Packet& out) {
     if (remaining_ == 0) return false;
+    if (p_.merged) {
+        merged_.next(out);
+        v_ = merged_.speed();
+    } else {
+        next_batch(out);
+    }
+    cycles_ += static_cast<uint64_t>(out.count) * out.period_cycles + overhead_;
+    planned_ += out.count;
+    remaining_ -= out.count;
+    return true;
+}
 
+void Planner::next_batch(Packet& out) {
     const double wanted = std::floor(v_ * p_.batch_us * 1e-6 + 0.5);
     uint32_t n = wanted < 1 ? 1
                : wanted >= remaining_ ? remaining_
@@ -45,14 +60,14 @@ bool Planner::next(Packet& out) {
     }
 
     out = {n, static_cast<uint32_t>(period)};
-    cycles_ += static_cast<uint64_t>(n) * out.period_cycles + overhead_;
-    planned_ += n;
-    remaining_ -= n;
     v_ = v_end;
-    return true;
 }
 
 void Planner::decelerate_to_stop() {
+    if (p_.merged) {
+        remaining_ = merged_.decelerate_to_stop();
+        return;
+    }
     if (p_.accel <= 0) {
         remaining_ = 0;
         return;

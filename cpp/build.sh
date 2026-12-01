@@ -10,7 +10,7 @@ export PICO_TOOLCHAIN_PATH="${PICO_TOOLCHAIN_PATH:-$tools/gcc}"
 
 if [[ "${1:-}" == test ]]; then
     mkdir -p build-test
-    g++ -std=c++17 -O2 -Wall -Wextra -Isrc tests/planner_test.cpp src/planner.cpp -o build-test/planner_test
+    g++ -std=c++17 -O2 -Wall -Wextra -Isrc tests/planner_test.cpp src/planner.cpp src/merged_packer.cpp -o build-test/planner_test
     exec ./build-test/planner_test
 fi
 
