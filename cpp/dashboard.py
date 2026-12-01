@@ -441,7 +441,7 @@ class App:
         editor.grid(row=1, sticky="nsew", pady=8)
         editor.columnconfigure(0, weight=1)
         editor.rowconfigure(0, weight=1)
-        self.gcode_text = tk.Text(editor, width=46, height=16, undo=True, wrap="none",
+        self.gcode_text = tk.Text(editor, width=46, height=8, undo=True, wrap="none",
                                   font="TkFixedFont")
         self.gcode_text.grid(sticky="nsew")
         scroll = ttk.Scrollbar(editor, command=self.gcode_text.yview)
