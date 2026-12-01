@@ -1,5 +1,8 @@
 // A/A2/B/C/D step generation benchmark. SEPARATE from the motor firmware.
 // EN is held high (driver off) and there is no command that can change it.
+//
+// One core: core 0 does everything. Two cores (A and A2 only): core 0 does
+// look-ahead, and core 1 does packing, refills and the DMA interrupt.
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -18,6 +21,7 @@
 #include "hardware/structs/timer.h"
 #include "hardware/sync.h"
 #include "motion.hpp"
+#include "pico/multicore.h"
 #include "pico/stdlib.h"
 
 namespace {
@@ -65,9 +69,21 @@ uint32_t ring[kMaxRingWords];
 static union {
     StepRun runs[kRingRuns];
     IntPacket ints[kRingInts];
+    Span spans[SpanQueue::kSize];  // A and A2 on two cores
 };
 volatile uint32_t head, tail;
 volatile uint32_t dma_words;
+bool two_cores;
+SpanQueue span_queue;
+MotionSource& look_ahead = ideal;  // two cores: free until the run has ended
+repeating_timer_t feed_timer;
+uint32_t starved;                  // refills that had to wait for look-ahead
+enum class Core1 : uint32_t { Idle, Start, Spin, Running, Done };
+std::atomic<Core1> core1{Core1::Idle};
+alarm_pool_t* core1_alarms;
+uint32_t core1_iterations;
+uint64_t core1_spin_us;
+bool core1_spin_valid;
 volatile bool producer_done, running;
 volatile End ended;
 char mode;  // A, 2 (A2), B, C or D
@@ -101,7 +117,7 @@ uint32_t due_d, interval_d, left_d, dir_d;
 int32_t add_d;
 
 struct Stat { volatile uint32_t count, max; volatile uint64_t total; };
-Stat isr_stat, refill_stat;
+Stat isr_stat, refill_stat, feed_stat;
 
 inline uint32_t cycles() { return m33_hw->dwt_cyccnt; }
 __force_inline void add_stat(Stat& s, uint32_t c) {
@@ -158,7 +174,8 @@ void __not_in_flash_func(start_dma)() {
 
 void __not_in_flash_func(dma_isr)() {
     const uint32_t start = cycles();
-    dma_hw->ints0 = 1u << dma;
+    if (two_cores) dma_hw->ints1 = 1u << dma;
+    else dma_hw->ints0 = 1u << dma;
     // The last word has only just gone in, so a stall now means it ran dry earlier.
     if (running && tx_stalled()) stop_output(End::Underrun);
     tail = tail + dma_words;
@@ -335,7 +352,12 @@ bool produce_one() {  // false if the queue is full or the moves have all been p
 void fill() {
     while (ended == End::None && !producer_done) {
         const double now = running ? double(int64_t(timer_now() - start_time)) : 0;
-        if (scheduled_end - now >= buffer_cycles || !produce_one()) break;
+        if (scheduled_end - now >= buffer_cycles) break;
+        if (!live.ready()) {
+            ++starved;
+            break;
+        }
+        if (!produce_one()) break;
         if (!by_irq() && !dma_words) {
             const uint32_t save = save_and_disable_interrupts();
             start_dma();
@@ -367,6 +389,14 @@ bool refill_tick(repeating_timer_t*) {
     // the result slightly high, rather than wrapping below zero.
     const uint32_t in_isr = uint32_t(isr_stat.total) - isr_before;
     add_stat(refill_stat, cycles() - start - in_isr);
+    return true;
+}
+
+// Two cores: keeps the span queue full. Runs on core 0.
+bool feed_tick(repeating_timer_t*) {
+    const uint32_t start = cycles();
+    span_queue.feed(look_ahead);
+    add_stat(feed_stat, cycles() - start);
     return true;
 }
 
@@ -565,8 +595,88 @@ uint32_t next_check_packet() {
     }
 }
 
-void __no_inline_not_in_flash_func(spin_loop)(uint32_t iterations) {
-    asm volatile(".p2align 2\n1: subs %0, %0, #1\nbne 1b\n" : "+l"(iterations) : : "cc");
+// Measures CPU load: it takes longer when interrupts use the core. Each core has its
+// own copy in its own RAM bank, so the copies don't slow each other down.
+#define SPIN_LOOP asm volatile(".p2align 2\n1: subs %0, %0, #1\nbne 1b\n" : "+l"(iterations) : : "cc")
+void __noinline __scratch_y("spin0") spin_loop(uint32_t iterations) { SPIN_LOOP; }
+void __noinline __scratch_x("spin1") spin_loop_core1(uint32_t iterations) { SPIN_LOOP; }
+
+void start_refills(alarm_pool_t* pool) {
+    hard_assert(alarm_pool_add_repeating_timer_us(pool, -config::kRefillPeriodUs, refill_tick,
+                                                  nullptr, &refill_timer));
+}
+
+// Starts a queue of A, A2 or C packets.
+void start_pio() {
+    const uint32_t save = save_and_disable_interrupts();
+    clear_stall();
+    start_time = timer_now();
+    pio_sm_set_enabled(out_pio, sm, true);
+    running = true;
+    restore_interrupts(save);
+}
+
+void core1_main() {
+    m33_hw->demcr |= M33_DEMCR_TRCENA_BITS;
+    m33_hw->dwt_ctrl |= M33_DWT_CTRL_CYCCNTENA_BITS;
+    // These interrupts run on the core that sets them up.
+    core1_alarms = alarm_pool_create_with_unused_hardware_alarm(4);
+    irq_set_exclusive_handler(DMA_IRQ_1, dma_isr);
+    irq_set_priority(DMA_IRQ_1, PICO_HIGHEST_IRQ_PRIORITY);
+    irq_set_enabled(DMA_IRQ_1, true);
+
+    for (;;) {
+        const Core1 job = core1.load(std::memory_order_acquire);
+        if (job == Core1::Spin) {
+            const uint64_t start = time_us_64();
+            spin_loop_core1(core1_iterations);
+            core1_spin_us = time_us_64() - start;
+            core1.store(Core1::Done, std::memory_order_release);
+        } else if (job == Core1::Start) {
+            live.begin(span_queue, config_, kOverheadA);
+            // Fill the first queue. Core 0 is adding spans meanwhile.
+            uint32_t before;
+            do {
+                while (!live.ready()) tight_loop_contents();
+                before = head;
+                fill();
+            } while (!producer_done && head != before && scheduled_end < buffer_cycles);
+            starved = 0;  // waiting is expected before the start
+            const bool ok = scheduled_end > 0;
+            if (ok) {
+                start_pio();
+                start_refills(core1_alarms);
+            } else {
+                start_time = timer_now();
+                set_ended(End::Complete);
+            }
+            core1.store(Core1::Running, std::memory_order_release);
+
+            busy_wait_us(50000);
+            const bool moving_start = ended == End::None;
+            const uint64_t start = time_us_64();
+            spin_loop_core1(core1_iterations);
+            core1_spin_us = time_us_64() - start;
+            core1_spin_valid = moving_start && ended == End::None;
+            while (ended == End::None) tight_loop_contents();
+            if (ok) cancel_repeating_timer(&refill_timer);
+            running = false;
+            core1.store(Core1::Done, std::memory_order_release);
+        } else {
+            __wfe();  // asleep, so it can't slow core 0 down
+        }
+    }
+}
+
+void start_core1(Core1 job, uint32_t iterations) {
+    core1_iterations = iterations;
+    core1.store(job, std::memory_order_release);
+    __sev();
+}
+
+void wait_for_core1() {
+    while (core1.load(std::memory_order_acquire) != Core1::Done) tight_loop_contents();
+    core1.store(Core1::Idle, std::memory_order_release);
 }
 
 // Interrupts must be off. The queue must hold at least one packet.
@@ -583,8 +693,9 @@ void start_d() {
     systick_hw->csr = 7;  // CPU clock, interrupt on, counter on
 }
 
-void run(char which, uint32_t total, uint32_t iterations) {
+void run(char which, uint32_t total, uint32_t iterations, bool both_cores) {
     mode = which;
+    two_cores = both_cores;
     running = false;
     ended = End::None;
     head = tail = dma_words = 0;
@@ -596,16 +707,31 @@ void run(char which, uint32_t total, uint32_t iterations) {
     max_late = steps_b = 0;
     isr_stat.count = isr_stat.max = refill_stat.count = refill_stat.max = 0;
     isr_stat.total = refill_stat.total = 0;
-    live.begin(moves, move_count, total, config_, linear() ? kOverheadA : 0);
+    feed_stat.count = feed_stat.max = 0;
+    feed_stat.total = 0;
+    starved = 0;
+    core1_spin_us = 0;
+    core1_spin_valid = false;
+    dma_channel_set_irq0_enabled(dma, !two_cores);
+    dma_channel_set_irq1_enabled(dma, two_cores);
     setup_output();
     setup_capture();
-    fill();
+    if (!two_cores) {
+        live.begin(moves, move_count, total, config_, linear() ? kOverheadA : 0);
+        fill();
+    }
 
     // Not head != tail: DMA may already have moved a short first queue into the FIFO.
-    const bool ok = scheduled_end > 0;
-    if (ok) {
+    const bool ok = !two_cores && scheduled_end > 0;
+    if (two_cores) {
+        look_ahead.begin(moves, move_count, total, config_);
+        span_queue.begin(spans);
+        start_core1(Core1::Start, iterations);
+        while (core1.load(std::memory_order_acquire) == Core1::Start) span_queue.feed(look_ahead);
+        hard_assert(add_repeating_timer_us(-config::kRefillPeriodUs, feed_tick, nullptr, &feed_timer));
+    } else if (ok) {
         const uint32_t save = save_and_disable_interrupts();
-        clear_stall();
+        if (by_irq()) clear_stall();
         if (mode == 'B') {
             pio_sm_set_enabled(out_pio, sm, true);
             run_b = runs[0];
@@ -622,12 +748,10 @@ void run(char which, uint32_t total, uint32_t iterations) {
             start_d();
             running = true;
         } else {
-            start_time = timer_now();
-            pio_sm_set_enabled(out_pio, sm, true);
-            running = true;
+            start_pio();
         }
         restore_interrupts(save);
-        hard_assert(add_repeating_timer_us(-config::kRefillPeriodUs, refill_tick, nullptr, &refill_timer));
+        start_refills(alarm_pool_get_default());
     } else {
         start_time = timer_now();
         set_ended(End::Complete);
@@ -642,6 +766,10 @@ void run(char which, uint32_t total, uint32_t iterations) {
     while (ended == End::None) {
         if (getchar_timeout_us(0) >= 0) stop_output(End::Aborted);
     }
+    if (two_cores) {
+        wait_for_core1();
+        cancel_repeating_timer(&feed_timer);
+    }
     if (ok) cancel_repeating_timer(&refill_timer);
     running = false;
     sleep_ms(1);  // let B's last pulse finish
@@ -651,9 +779,10 @@ void run(char which, uint32_t total, uint32_t iterations) {
     timer1_hw->armed = 1;
     timer1_hw->intr = 1;
     dma_channel_set_irq0_enabled(dma, false);
+    dma_channel_set_irq1_enabled(dma, false);
     dma_channel_abort(dma);
     dma_channel_acknowledge_irq0(dma);
-    dma_channel_set_irq0_enabled(dma, true);
+    dma_channel_acknowledge_irq1(dma);
     const uint32_t edges = read_edges();
     pio_sm_set_enabled(in_pio, capture_sm, false);
     const uint32_t captured = kCapture - (dma_hw->ch[capture_dma].transfer_count & 0x0fffffffu);
@@ -670,7 +799,12 @@ void run(char which, uint32_t total, uint32_t iterations) {
     analyze(total, captured);
 
     const uint32_t unit = mode == 'B' ? sizeof(StepRun) : mode == 'D' ? sizeof(IntPacket) : 4;
-    printf("{\"type\":\"result\",\"mode\":\"%s\",\"result\":\"%s\",\"moves\":%lu,\"steps\":%lu,"
+    printf("{\"type\":\"result\",\"cores\":%d,\"spin1_us\":%llu,\"spin1_valid\":%s,"
+           "\"starved\":%lu,\"feed_cycles\":%llu,\"feed_max\":%lu,",
+           two_cores ? 2 : 1, core1_spin_us, core1_spin_valid ? "true" : "false",
+           (unsigned long)starved, (unsigned long long)feed_stat.total,
+           (unsigned long)feed_stat.max);
+    printf("\"mode\":\"%s\",\"result\":\"%s\",\"moves\":%lu,\"steps\":%lu,"
            "\"edges\":%lu,\"packets\":%lu,\"delayed_steps\":%.0f,\"planned_s\":%.6f,"
            "\"elapsed_s\":%.6f,",
            mode_name(), end_name(ended), (unsigned long)total, (unsigned long)steps,
@@ -856,13 +990,17 @@ void handle(char* line) {
         config_.half_gap_limit = number(3) != 0;
         ring_words = w;
         printf("{\"type\":\"ok\"}\n");
-    } else if (!strcmp(cmd, "idle") && n == 1) {
+    } else if (!strcmp(cmd, "idle") && n == 1) {  // both cores at once
+        start_core1(Core1::Spin, uint32_t(number(0)));
         const uint64_t start = time_us_64();
         spin_loop(uint32_t(number(0)));
-        printf("{\"type\":\"idle\",\"spin_us\":%llu}\n", time_us_64() - start);
-    } else if (!strcmp(cmd, "run") && n == 3 && valid_mode && move_count && number(1) >= 1 &&
+        const uint64_t took = time_us_64() - start;
+        wait_for_core1();
+        printf("{\"type\":\"idle\",\"spin_us\":%llu,\"spin1_us\":%llu}\n", took, core1_spin_us);
+    } else if (!strcmp(cmd, "run") && (n == 3 || (n == 4 && !strcmp(args[3], "2") &&
+               (which == 'A' || which == '2'))) && valid_mode && move_count && number(1) >= 1 &&
                number(2) >= 1) {
-        run(which, uint32_t(number(1)), uint32_t(number(2)));
+        run(which, uint32_t(number(1)), uint32_t(number(2)), n == 4);
     } else if (!strcmp(cmd, "plan") && n == 2 && valid_mode && move_count && number(1) >= 1) {
         plan_cost(which, uint32_t(number(1)));
     } else if (!strcmp(cmd, "steponly") && n == 3 && by_irq_mode(which) && number(1) >= 20 &&
@@ -871,7 +1009,7 @@ void handle(char* line) {
     } else {
         error("status | clear | m DX DY SPEED ... | cfg ACCEL CORNER TOL_US BUFFER_US | "
               "setup HIGH MIN_GAP MAX_COUNT HALF_GAP_LIMIT RING_WORDS | "
-              "idle N | run A/A2/B/C/D MOVES N | plan A/A2/B/C/D MOVES | "
+              "idle N | run A/A2/B/C/D MOVES N | run A/A2 MOVES N 2 (both cores) | plan A/A2/B/C/D MOVES | "
               "steponly B/D PERIOD PACKETS");
     }
 }
@@ -916,6 +1054,9 @@ int main() {
     irq_set_exclusive_handler(TIMER1_IRQ_0, step_isr);
     irq_set_priority(TIMER1_IRQ_0, PICO_HIGHEST_IRQ_PRIORITY);
     irq_set_enabled(TIMER1_IRQ_0, true);
+
+    static uint32_t core1_stack[1024];
+    multicore_launch_core1_with_stack(core1_main, core1_stack, sizeof core1_stack);
 
     systick_hw->csr = 0;
     exception_set_exclusive_handler(SYSTICK_EXCEPTION, step_isr_d);

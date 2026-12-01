@@ -10,7 +10,7 @@ add_executable(abc_bench main.cpp motion.cpp)
 target_include_directories(abc_bench PRIVATE ${CMAKE_CURRENT_LIST_DIR} ${CMAKE_CURRENT_LIST_DIR}/../src)
 pico_generate_pio_header(abc_bench ${CMAKE_CURRENT_LIST_DIR}/abc.pio)
 target_compile_options(abc_bench PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)
-target_link_libraries(abc_bench PRIVATE pico_stdlib hardware_pio hardware_dma hardware_irq hardware_exception hardware_sync)
+target_link_libraries(abc_bench PRIVATE pico_stdlib pico_multicore hardware_pio hardware_dma hardware_irq hardware_exception hardware_sync)
 # Run from RAM. Otherwise flash cache misses change the CPU results whenever the
 # code moves, which would make comparisons unfair.
 pico_set_binary_type(abc_bench copy_to_ram)

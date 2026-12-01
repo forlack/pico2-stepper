@@ -5,12 +5,13 @@
   B   interval/add/count, one TIMER1 alarm per step
   C   the same packets as B, with PIO timing each step
   D   Klipper-style compression of step times, and a lean SysTick interrupt
+A+ and A2+ use both cores: look-ahead on core 0, packing and output on core 1.
 
 Needs the separate firmware: ./build.sh flash. TURN MOTOR POWER OFF FIRST. That
 firmware holds EN off and cannot turn the driver on.
 
-Usage: bench_abc.py quick [--gcode FILE] --step-wire-unplugged   (the main test: A, A2
-           and D at 10 us, about 5 minutes)
+Usage: bench_abc.py quick [--gcode FILE] [--modes A,A2,D] --step-wire-unplugged
+           (the main test at 10 us: A, A2, A+ and A2+ unless you choose others)
        bench_abc.py check | real [--gcode FILE] | limits
        bench_abc.py single | short | steponly --step-wire-unplugged
 
@@ -75,16 +76,22 @@ class Pico:
     def calibrate(self):
         rough = self.ask("idle 5000000", "idle")["spin_us"]
         self.per_second = round(5e12 / rough)
-        times = [self.ask(f"idle {self.per_second}", "idle")["spin_us"] for _ in range(5)]
+        runs = [self.ask(f"idle {self.per_second}", "idle") for _ in range(5)]
+        times, times1 = ([r[name] for r in runs] for name in ("spin_us", "spin1_us"))
         self.idle = statistics.median(times) / self.per_second
-        print(f"Idle loop: {times} us")
+        self.idle1 = statistics.median(times1) / self.per_second
+        print(f"Idle loop: core 0 {times} us, core 1 {times1} us")
 
     def run(self, mode, total, spin_s=1.0):
         iterations = round(self.per_second * spin_s)
         # A slow failure can hold up the loop, so allow plenty of time.
-        r = self.ask(f"run {mode} {total} {iterations}", "result", timeout=90)
+        cores = " 2" if mode.endswith("+") else ""
+        r = self.ask(f"run {mode.rstrip('+')} {total} {iterations}{cores}", "result", timeout=90)
+        r["mode"] = mode
         r["cpu_load_pct"] = (round(100 * (1 - self.idle * iterations / r["spin_us"]), 3)
                              if r["spin_valid"] else None)
+        r["cpu1_load_pct"] = (round(100 * (1 - self.idle1 * iterations / r["spin1_us"]), 3)
+                              if r["spin1_valid"] else None)
         r["good"] = r["result"] == "complete" and r["edges"] == r["steps"] > 0
         r["moves_per_s"] = round(total / r["planned_s"], 1)
         r["steps_per_s"] = round(r["steps"] / r["planned_s"], 1)
@@ -270,7 +277,7 @@ def fast_run(pico, mode, length, period, words, seconds, tolerance=2, most=65535
     speed = CLOCK / period
     high = max(2, min(450, period // 4))
     # The hardware minimum, plus a cycle of room for rounding in B and C.
-    shortest = high + 3 + (mode != "A")
+    shortest = high + 3 + (mode.rstrip("+") != "A")
     if period < shortest:
         return None
     pico.ask(f"setup {high} {max(shortest, min(900, period * 3 // 4))} {most} {half_gap} {words}", "ok")
@@ -421,7 +428,7 @@ def steponly(pico, _args):
         pico.ask("setup 450 900 512 1 4096", "ok")
 
 
-QUICK_MODES = ("A", "A2", "D")
+QUICK_MODES = "A,A2,A+,A2+"
 QUICK_US = 10
 
 
@@ -431,9 +438,10 @@ def quick(pico, args):
     1.5 s confirming runs, so they are less certain than the longer tests."""
     started = time.monotonic()
     rows = []
-    cost = {}
-    print(f"REALISTIC MOVES, {QUICK_US} us limit, one run each")
-    print(f"{'job':30} {'':>3} {'load %':>7} {'packets/s':>9} {'look-ahead':>10} {'packing':>8} "
+    modes = args.modes.split(",")
+    print(f"REALISTIC MOVES, {QUICK_US} us limit, one run each. Core 0's load for A+ and A2+ "
+          "is look-ahead only, worked out from its planning cost")
+    print(f"{'job':30} {'':>3} {'core 0 %':>8} {'core 1 %':>8} {'packets/s':>9} {'look-ahead':>10} {'packing':>8} "
           f"{'worst error us':>14} {'jitter us':>9} {'queue B':>7}")
     pico.ask("setup 450 900 1024 1 4096", "ok")
     pico.config(tolerance=QUICK_US)
@@ -443,14 +451,20 @@ def quick(pico, args):
         total = max(len(moves), 300)
         seconds = pico.run("A", total, 0.001)["planned_s"]
         total = max(1, round(total * 1.5 / seconds))
-        for mode in QUICK_MODES:
-            c = pico.ask(f"plan {mode} {total}", "plan", timeout=60)
+        for mode in modes:
+            c = pico.ask(f"plan {mode.rstrip('+')} {total}", "plan", timeout=60)
             r = pico.run(mode, total, 1.0)
             r["look_cycles_per_move"] = round(c["look_ahead"] / total)
             r["pack_cycles_per_move"] = round((c["with_packing"] - c["look_ahead"]) / total)
+            if mode.endswith("+"):
+                # Core 0 can plan up to 512 spans before the CPU is measured, which is
+                # most of a short job. So use the full cost of look-ahead instead.
+                r["core0_measured_pct"] = r["cpu_load_pct"]
+                r["cpu_load_pct"] = round(100 * c["look_ahead"] / CLOCK / r["planned_s"], 3)
             rows.append(dict(test="job", job=name, tolerance_us=QUICK_US, **r))
-            load = "n/a" if r["cpu_load_pct"] is None else f"{r['cpu_load_pct']:.2f}"
-            print(f"{name[:30]:30} {mode:>3} {load:>7} {r['packets_per_s']:9,.0f} "
+            load, load1 = ("n/a" if v is None else f"{v:.2f}"
+                           for v in (r["cpu_load_pct"], r["cpu1_load_pct"]))
+            print(f"{name[:30]:30} {mode:>3} {load:>8} {load1:>8} {r['packets_per_s']:9,.0f} "
                   f"{r['look_cycles_per_move']:10,} {r['pack_cycles_per_move']:8,} "
                   f"{r['total_max_us']:14.2f} {r['jitter_max_us']:9.3f} {r['queue_bytes']:7}  "
                   f"{'PASS' if r['good'] else 'FAIL ' + r['result']}", flush=True)
@@ -458,7 +472,7 @@ def quick(pico, args):
     print("TOP SPEED (0 = one long move)")
     try:
         for length in (0, 80, 16, 8, 1):
-            for mode in QUICK_MODES:
+            for mode in modes:
                 # Same limits for all, except that half a gap is off for one long move:
                 # at 6 cycles per step it is smaller than A's 4-cycle packet overhead.
                 options = (dict(tolerance=QUICK_US, most=65535, half_gap=0) if length == 0 else
@@ -468,8 +482,11 @@ def quick(pico, args):
                     pico.ask("setup 450 900 1024 1 4096", "ok")
                     pico.config(accel=2e7, tolerance=QUICK_US)
                     pico.load([(length, 0, 16000)])
-                    c = pico.ask(f"plan {mode} 3000", "plan", timeout=60)
-                    guess = c["with_packing"] / 3000 / length + (100 if mode == "D" else 0)
+                    c = pico.ask(f"plan {mode.rstrip('+')} 3000", "plan", timeout=60)
+                    work = c["with_packing"]
+                    if mode.endswith("+"):  # the busier core sets the limit
+                        work = max(c["look_ahead"], work - c["look_ahead"])
+                    guess = work / 3000 / length + (100 if mode == "D" else 0)
                 else:
                     guess = 400 if mode == "D" else 8
 
@@ -520,12 +537,16 @@ def main():
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("test", choices=("quick", "check", "real", "limits", "single", "short", "steponly"))
     parser.add_argument("--step-wire-unplugged", action="store_true")
+    parser.add_argument("--modes", default=QUICK_MODES, help="for quick, e.g. A,A2,A2+,D")
     parser.add_argument("--out", default="quick.csv", help="results file for the quick test")
     parser.add_argument("--gcode", type=Path, help="G-code file for the real test")
     args = parser.parse_args()
     if args.test in ("quick", "single", "short", "steponly") and not args.step_wire_unplugged:
         sys.exit("Turn motor power off, unplug the STEP wire from the Pico, then add "
                  "--step-wire-unplugged")
+    unknown = set(args.modes.split(",")) - {*MODES, "A+", "A2+"}
+    if unknown:
+        sys.exit(f"unknown modes: {', '.join(sorted(unknown))}")
     pico = Pico()
     pico.calibrate()
     {"quick": quick, "check": check, "real": real, "limits": limits, "single": single,
