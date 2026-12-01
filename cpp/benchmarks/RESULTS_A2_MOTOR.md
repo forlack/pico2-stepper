@@ -4,32 +4,23 @@ Measured on the Pico with the driver off, using `tests/compare_packing.py` (one 
 per CPU row, so small differences may be noise). **No motor has run with A2.** This
 firmware runs from flash, so don't compare these CPU figures with the RAM results.
 
-## Packets, timing error and CPU
+## Packets, timing error and CPU (3 ms packet cap)
 
 Timing error is worked out on the PC against the ideal ramp. It isn't measured on STEP.
 CPU is time inside motion code only, so it leaves out interrupt entry/exit and SDK timer code.
 
 | Move | Packing | Packets | Worst error | CPU | Longest refill |
 |---|---|---:|---:|---:|---:|
-| 25,600 steps, 6k/s, 8k/s^2 | Normal 2 ms | 2,483 | 10.6 us | 0.78% | 144 us |
-| | A2 2 us | 928 | 2 us | 0.65% | 358 us |
-| | A2 5 us | 729 | 5 us | 0.52% | 257 us |
-| | **A2 10 us** | **627** | **10 us** | **0.43%** | 283 us |
-| | A2 25 us | 553 | 25 us | 0.33% | 230 us |
-| 100,000 steps, 50k/s, 100k/s^2 | Normal 2 ms | 1,247 | 210 us | 0.78% | 134 us |
-| | A2 2 us | 684 | 2 us | 1.48% | 421 us |
-| | A2 5 us | 492 | 5 us | 1.04% | 414 us |
-| | **A2 10 us** | **396** | **10 us** | **0.78%** | 372 us |
-| | A2 25 us | 324 | 25 us | 0.61% | 368 us |
-| 300,000 steps, 150k/s, 2M/s^2 | Normal 2 ms | 1,038 | 726 us | 0.78% | 114 us |
-| | A2 2 us | 403 | 2 us | 0.69% | 1,405 us |
-| | A2 5 us | 330 | 5 us | 0.52% | 665 us |
-| | **A2 10 us** | **303** | **10 us** | **0.47%** | 720 us |
-| | A2 25 us | 289 | 25 us | 0.46% | 588 us |
+| 25,600 steps, 6k/s, 8k/s^2 | Normal 2 ms | 2,483 | 10.6 us | 0.76% | 138 us |
+| | **A2 10 us** | 1,736 | 10 us | 0.72% | 283 us |
+| 100,000 steps, 50k/s, 100k/s^2 | Normal 2 ms | 1,247 | 210 us | **0.76%** | 120 us |
+| | **A2 10 us** | 886 | 10 us | 1.05% | 302 us |
+| 300,000 steps, 150k/s, 2M/s^2 | Normal 2 ms | 1,038 | 726 us | 0.77% | 104 us |
+| | **A2 10 us** | 754 | 10 us | 0.70% | 465 us |
 
-The normal error includes any timing offset that builds up over the whole move. It doesn't
-mean one step is that far from the next, so it doesn't show how smoothly a motor would run.
-A2 also has fewer packets because it allows 10 ms packets, instead of 2 ms.
+The normal error includes any timing offset that builds up over the whole move, so it
+doesn't show how smoothly a motor would run. At 50k/s, A2 used 1.55%, 1.16% and 1.00% CPU
+at 2, 5 and 25 us. Skipping pieces that can't fit made no real difference to motor CPU.
 
 ## Stop delay (20,000 steps/s)
 
@@ -38,21 +29,12 @@ and longest of 8 tries, including USB delay and finding the end of the move (1 m
 
 | | 5 ms queue | 20 ms queue (default) |
 |---|---:|---:|
-| Normal 2 ms | 16 ms (longest 19) | 29 ms (longest 34) |
-| A2 10 us | 80 ms (longest 90) | 75 ms (longest 88) |
-| A2 25 us | 66 ms (longest 87) | 78 ms (longest 87) |
+| Normal 2 ms | 15 ms (longest 19) | 29 ms (longest 34) |
+| **A2 10 us, 3 ms cap (now)** | 22 ms (longest 25) | **29 ms (longest 35)** |
+| A2 10 us, 10 ms cap (before) | 80 ms (longest 90) | 75 ms (longest 88) |
 
-**A2 is slower to stop.** Its packets can last 10 ms, and several are always queued in RAM,
-DMA and PIO, so a shorter queue setting doesn't help. Abort isn't affected.
-
-A shorter cap should help, but **its Stop delay and CPU haven't been measured**. Packets
-at 10 us, from the PC:
-
-| Move | Normal 2 ms | 10 ms cap (now) | 5 ms | 3 ms | 2 ms |
-|---|---:|---:|---:|---:|---:|
-| 6k/s, 8k/s^2 | 2,483 | 627 | 1,065 | 1,736 | 2,585 |
-| 50k/s, 100k/s^2 | 1,247 | 396 | 576 | 886 | 1,301 |
-| 150k/s, 2M/s^2 | 1,038 | 303 | 495 | 754 | 1,075 |
+**The cap fixed the slow Stop.** It costs CPU: with a 10 ms cap, A2 used 0.43%, 0.78% and
+0.47% on these three moves, with 627, 396 and 303 packets.
 
 ## Checks
 

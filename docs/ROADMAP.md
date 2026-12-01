@@ -1,25 +1,25 @@
 # Roadmap
 
-**Done (2026-12-01):** Git, and A2 in the motor firmware and dashboard. It passed its PC
-and driver-off Pico tests. Results are in `cpp/benchmarks/RESULTS_A2_MOTOR.md`. Nothing
-below has been started. Ask the user which to do. Keep results and summaries short.
+**Done (2026-12-01):** Git, A2 in the motor firmware and dashboard, the 3 ms packet cap,
+two cores in the benchmark, and cheaper A2 packing. Results are in `RESULTS_A2_MOTOR.md`
+and `RESULTS_A2_TWO_CORES.md` (in `cpp/benchmarks`). The rest is open unless it says otherwise. Ask the user which to do. Keep results and summaries short.
 
 ## PC only: safe to do over SSH
 
 These need no Pico. CPU cycle counts do, so PC tests can show packet counts, timing error, correctness and whether it builds, **but not Pico speed**.
 
-1. **Make A2 stop faster (recommended).** Stop takes about 80 ms to start braking, against
-   about 30 ms with normal packing. Change the 10 ms packet cap to 3 ms, then check Stop
-   delay and CPU on the Pico with `compare_packing.py`. On the PC, 3 ms still makes 27-30%
-   fewer packets than normal packing on the three moves in the results.
+1. **Speed up look-ahead (recommended).** It now appears to limit A2 on two cores, for both
+   short moves and G-code (about 1,300-1,560 cycles per move). It would help A as well.
 2. **Two-axis A2 on the PC.** One shared clock, wait periods, queued direction changes, and
    a plan to stop both axes if either underruns. Check the step times of both axes.
-3. **Fewer packets on ramps, reversals and G-code.** Use `motion_compare` to check packets
-   and error. Confirm the CPU cost on the Pico later. Possible: an optional `add` for A2.
+3. **Use fewer packets at a steady speed.** The 3 ms cap makes A2 cost more than A on 1 mm
+   lines and the first 1,000 G-code moves. Find a way to keep Stop fast without it, such as
+   long packets that Stop can cut short. Reversals and slow ramps also still need many
+   packets. Possible: an optional `add` for A2.
 4. **Try pressure advance and input shaping on the PC.** Change the planned motion, then
    compare A2 and D at 5, 10 and 25 us.
-5. **Split work between cores.** Design and build a queue between look-ahead (core 0) and
-   packing and output (core 1). Test its logic on the PC. Speed needs the Pico.
+5. **Two cores: done in the benchmark, not in the motor firmware.** The motor firmware
+   plans one move at a time, so it needs joined moves first (item 6).
 6. **Live moves.** Design the USB protocol, buffer limits, and what happens if moves stop
    arriving. Test it with a simulated Pico.
 

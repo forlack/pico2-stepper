@@ -79,7 +79,7 @@ then, from `abc/`:
 
     ./build.sh test     # PC tests
     ./build.sh flash    # replaces the motor firmware
-    python3 bench_abc.py quick --gcode FILE.gcode --step-wire-unplugged   # main test, 5 minutes
+    python3 bench_abc.py quick --gcode FILE.gcode --step-wire-unplugged   # main test, 10 minutes
     python3 bench_abc.py check
     python3 bench_abc.py real --gcode FILE.gcode
     python3 bench_abc.py limits
@@ -90,8 +90,10 @@ then, from `abc/`:
 `single` and `short` send pulses far too fast for a driver, so **unplug the STEP
 wire too**.
 
-The latest results (A, A2 and D) are in `benchmarks/RESULTS_A2.md`. Earlier ones are
-in `benchmarks/RESULTS_ABC.md`.
+`quick` tests A and A2 on one core, and A+ and A2+ on two. Use `--modes A,A2,D` to
+choose others. With `--gcode`, it also tests how fast the G-code can run. The latest
+results are in `benchmarks/RESULTS_A2_TWO_CORES.md`. Earlier ones, with D, are in
+`benchmarks/RESULTS_A2.md` and `benchmarks/RESULTS_ABC.md`.
 
 ## Control
 
@@ -100,8 +102,8 @@ changes are coarse, moves can end abruptly, and `stop` responds slowly.
 
 **A2 packing** (`set a2 1`, off by default) keeps every step within `limit_us` of its
 ideal time (1 to 25, 10 by default), or half a step gap if that's smaller. It ignores
-`batch_us`, and packets can last up to 10 ms. **Stop takes about 80 ms to start braking,
-against about 30 ms normally.** A2 hasn't been tested on a motor yet. Results are in
+`batch_us`, and packets can last up to 3 ms. Stop takes about 30 ms to start braking, the
+same as normal packing. A2 hasn't been tested on a motor yet. Results are in
 `benchmarks/RESULTS_A2_MOTOR.md`.
 
 ### Dashboard

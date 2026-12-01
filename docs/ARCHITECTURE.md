@@ -8,7 +8,7 @@
   one period, and aims for `batch_us` (2 ms by default, 0.5-100 ms allowed).
 - `merged_packer.cpp`: **A2, off by default** (`set a2 1`). It plans one move at a time
   and keeps each step within `limit_us` or half a step gap, whichever is smaller. Packets
-  can cross from a ramp into constant speed and last up to 10 ms. `batch_us` isn't used.
+  can cross from a ramp into constant speed and last up to 3 ms, which keeps Stop fast. `batch_us` isn't used.
   Stop replans the ramp-down from the last packed step. It's a copy of the benchmark's
   A2 with a few changes, listed in `RESULTS_A2_MOTOR.md`.
 - `pio_batch_stepper.cpp`: an absolute-schedule 1 ms SDK timer refills the ring. DMA is
@@ -28,7 +28,9 @@
 
 ## Benchmark firmware (`cpp/abc`): separate, and the driver is always off
 
-It runs from RAM at 150 MHz, all on core 0. It plans X/Y paths but **outputs X only**.
+It runs from RAM at 150 MHz. Everything runs on core 0, except **A+ and A2+**. Those do
+look-ahead on core 0, and packing, refills and the DMA interrupt on core 1. Spans pass
+between them through `SpanQueue`. It plans X/Y paths but **outputs X only**.
 
     moves -> MotionSource (look-ahead) -> Span (steps in one phase) -> Packer -> queue -> output
 
@@ -67,7 +69,8 @@ packet, at ideal time t_k with error limit e, a whole-number period P must satis
    the bend off the limit, and halves pieces that don't fit. It stops when a piece is
    under 1/8 of the packet.
 4. A packet ends when no P fits, the direction changes, it reaches `max_count`, or the next
-   step is more than 10 ms after `base`. One gap can still be longer than 10 ms.
+   step is more than 3 ms after `base`. It also takes at most 128 new spans, so two cores
+   always make the same packets as one. One gap can still be longer than 3 ms.
 5. P is chosen to land the last step as close as possible to its ideal time. The next
    packet starts from the real scheduled time, so errors don't build up.
 6. If it falls behind, `catch_up()` uses bigger packets, because the packet overhead can

@@ -69,7 +69,14 @@ Full tables are in `cpp/benchmarks/RESULTS_A2.md`.
     late step otherwise makes the next limit too tight. This caused needless catch-up at
     150k/s in the motor firmware, but it made almost no difference in the benchmark.
 11. Long packets delay Stop, because several are always queued. With A2's 10 ms packets, a
-    shorter `queue_us` didn't help.
+    shorter `queue_us` didn't help. A 3 ms cap fixed it but uses more CPU.
+12. **Compare A and A2 on the same number of cores.** A gains from two cores as well. On
+    G-code, A2 is 1.32x as fast as A on one core, and 1.12x on two.
+13. On two cores, core 0's measured load is too low for short jobs, because up to 512 spans
+    are planned before it's measured. Use look-ahead's planning cost instead.
+14. Don't decide from part of a job. A2 plans all 4,096 G-code moves faster than A, but
+    uses more CPU on the first 1,000 at normal speed.
+15. Check a test's own exit code before committing, not the exit code of a search of its output.
 
 ## Klipper
 
