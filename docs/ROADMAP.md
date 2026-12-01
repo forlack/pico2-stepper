@@ -1,27 +1,50 @@
 # Roadmap
 
-**Done (2026-12-01):** Git, A2 in the motor firmware and dashboard, the 3 ms packet cap,
-two cores in the benchmark, and cheaper A2 packing. Results are in `RESULTS_A2_MOTOR.md`
-and `RESULTS_A2_TWO_CORES.md` (in `cpp/benchmarks`). The rest is open unless it says otherwise. Ask the user which to do. Keep results and summaries short.
+**Done (2026-12-01):** Git, A2 in the motor firmware and dashboard, faster look-ahead, the
+dynamic cap, two cores in the benchmark, and **joined moves in the motor firmware on one
+core**. Ask the user what to do next. Keep results and summaries short.
+
+## Next: G-code in the dashboard
+
+The user asked for simple G-code, with about **30 mm per turn** and editable limits. This is
+the plan they were given. They said the limits must be editable, and agreed to start with
+joined moves (done). The dashboard was proposed as the next step after that.
+
+- **The dashboard reads the G-code** and sends `join` and `j` commands in microsteps. It
+  works out each move from absolute positions, so rounding doesn't add up.
+- Codes: `G0`/`G1 X F` (F in mm/min, stays set), `G90`/`G91`, `G92 X`, `G4 P`. Before any F,
+  G0 uses max speed, and G1 needs an F. Y/Z/E moves, arcs and `G28` give an error with the
+  line number. Maybe add an "X only" option.
+- **Settings to edit and save:** max speed (mm/s, with RPM), max acceleration (mm/s^2) and mm
+  per turn (30). Defaults: 450 mm/s (900 RPM) and 600 mm/s^2. Moves over the limits are
+  slowed down, and **Check** shows which lines. Changes apply to the next run. The Pico's
+  150,000 microsteps/s limit still applies.
+- A G-code box, Open file, Check (distance, time, top RPM), Run, and the same Stop and
+  Abort. **G-code must never turn the driver on.** It must also work with the driver off.
+- For `G4`, wait for the moves before it to finish, then pause.
+- Send a command at least once a second during a run, or the Pico stops the motor.
+- Include the rewind records in the memory estimate (about 5 KB for A2 single moves, and
+  more for joined moves).
+- Test with the simulated Pico, then on the real one with the driver off.
+
+**Then: two cores as a setting.** Look-ahead on core 0, and packing, Stop and output on core
+1. The span queue is already in place, and Stop doesn't need look-ahead. Compare both on the
+Pico, and only make two cores the default if they clearly help.
 
 ## PC only: safe to do over SSH
 
 These need no Pico. CPU cycle counts do, so PC tests can show packet counts, timing error, correctness and whether it builds, **but not Pico speed**.
 
-1. **Speed up look-ahead (recommended).** It now appears to limit A2 on two cores, for both
-   short moves and G-code (about 1,300-1,560 cycles per move). It would help A as well.
-2. **Two-axis A2 on the PC.** One shared clock, wait periods, queued direction changes, and
+1. **Cheaper A2 for single moves.** It still uses double math for every step time (4,200-6,800
+   cycles per packet at 10 us). Joined moves use the faster shared code, so maybe move
+   single moves to it too.
+2. **Two-axis A2 on the PC (not yet, says the user).** One shared clock, wait periods, queued direction changes, and
    a plan to stop both axes if either underruns. Check the step times of both axes.
-3. **Use fewer packets at a steady speed.** The 3 ms cap makes A2 cost more than A on 1 mm
-   lines and the first 1,000 G-code moves. Find a way to keep Stop fast without it, such as
-   long packets that Stop can cut short. Reversals and slow ramps also still need many
-   packets. Possible: an optional `add` for A2.
+3. **Fewer packets on reversals and slow ramps.** Possible: an optional `add` for A2.
 4. **Try pressure advance and input shaping on the PC.** Change the planned motion, then
    compare A2 and D at 5, 10 and 25 us.
-5. **Two cores: done in the benchmark, not in the motor firmware.** The motor firmware
-   plans one move at a time, so it needs joined moves first (item 6).
-6. **Live moves.** Design the USB protocol, buffer limits, and what happens if moves stop
-   arriving. Test it with a simulated Pico.
+5. **A longer look-ahead window.** 256 moves isn't enough for very short moves at high
+   speed (see `RESULTS_JOINED.md`).
 
 ## Needs the Pico, with the driver off
 

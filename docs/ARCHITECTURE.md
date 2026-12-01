@@ -8,9 +8,10 @@
   one period, and aims for `batch_us` (2 ms by default, 0.5-100 ms allowed).
 - `merged_packer.cpp`: **A2, off by default** (`set a2 1`). It plans one move at a time
   and keeps each step within `limit_us` or half a step gap, whichever is smaller. Packets
-  can cross from a ramp into constant speed and last up to 3 ms, which keeps Stop fast. `batch_us` isn't used.
-  Stop replans the ramp-down from the last packed step. It's a copy of the benchmark's
-  A2 with a few changes, listed in `RESULTS_A2_MOTOR.md`.
+  can cross from a ramp into constant speed and last up to 10 ms. `batch_us` isn't used.
+  **Dynamic cap:** a packet is only sent to DMA and PIO when less than 5 ms of motion is
+  left there. Stop rewinds to the first unsent packet and ramps down from there. It's a separate
+  version of A2 that uses doubles. Joined moves use the shared one in `cpp/motion`.
 - `pio_batch_stepper.cpp`: an absolute-schedule 1 ms SDK timer refills the ring. DMA is
   started from an interrupt, and both have the same priority. A second PIO state machine
   counts edges on the real STEP pin.
@@ -25,6 +26,33 @@
   driver on. An underrun stops the move and marks the position uncertain.
 - Moves need an enabled driver or dry run. Benchmark options only work in dry run, and
   every normal move switches back to the normal PIO program and pulses.
+
+- It runs from RAM. A2 refills stop planning after 500 us, and also do the DMA interrupt's
+  work. Otherwise back-to-back refills can hold up that interrupt, and output runs dry.
+
+### Joined moves (one axis, one core)
+
+    join begin, j STEPS SPEED ..., join end
+    USB -> MotionSource (look-ahead) -> SpanQueue -> A2Packer -> RAM ring -> DMA -> PIO
+
+- `cpp/motion` is **shared with the benchmark**: `path.cpp` has look-ahead and the span
+  queue, and `a2_packer.cpp` has A2 packing and `StopRamp`.
+- `src/path_planner.cpp` joins them and has no hardware code. Moves are whole microsteps. A
+  move is only fixed when its steps are needed, so later moves can still join it.
+- **The newest known move always ends in a stop.** If moves arrive late, the motor stops
+  smoothly. A **segment** is motion from rest to rest. The next one starts once output has
+  finished and 32 moves are waiting, or after `join end`. Output waits for a full queue or
+  a fully planned segment.
+- **Stop** takes back unsent packets and uses the state saved before the first of them
+  (`Mark`). It brakes in the current direction without using look-ahead. There's always
+  room, because the original plan stops before any reversal. **This only works for one axis.**
+- `step_joined` puts DIR in each packet. DIR is given back to the CPU **as soon as joined
+  moves end**, or an old level could send the next single move the wrong way. The pulse
+  counter is now on `pio1`, which made room for this program.
+- The Pico counts pulses, not direction. It records each change of direction as packets
+  are sent (`turns_`), so the position is right through reversals, Stop and Abort.
+- If no command arrives for 1 second, it brakes to a stop (`host_timeout`). This includes
+  while it waits for moves, but not single moves.
 
 ## Benchmark firmware (`cpp/abc`): separate, and the driver is always off
 
@@ -49,7 +77,7 @@ between them through `SpanQueue`. It plans X/Y paths but **outputs X only**.
 | Version | Packet | Packing (`motion.cpp`) | Output |
 |---|---|---|---|
 | A | dir, count, period (2 words) | `next_linear`, ends with each phase | DMA + PIO `abc_batch` |
-| **A2** | **same as A** | **`next_merged`, can cover several moves** | **same as A** |
+| **A2** | **same as A** | **`A2Packer` in `cpp/motion`, can cover several moves** | **same as A** |
 | B | interval/add/count, 64-bit | `next_quad`, ends with each phase | TIMER1 interrupt per step |
 | C | same as B, sent as one delay per step | `next_quad` | DMA + PIO `abc_delay` |
 | D | interval/add/count, 12 bytes | `next_int`, Klipper-style | CYCCNT + SysTick interrupt per step |
@@ -69,8 +97,8 @@ packet, at ideal time t_k with error limit e, a whole-number period P must satis
    the bend off the limit, and halves pieces that don't fit. It stops when a piece is
    under 1/8 of the packet.
 4. A packet ends when no P fits, the direction changes, it reaches `max_count`, or the next
-   step is more than 3 ms after `base`. It also takes at most 128 new spans, so two cores
-   always make the same packets as one. One gap can still be longer than 3 ms.
+   step is more than 10 ms after `base`. It also takes at most 128 new spans, so two cores
+   always make the same packets as one. One gap can still be longer than 10 ms.
 5. P is chosen to land the last step as close as possible to its ideal time. The next
    packet starts from the real scheduled time, so errors don't build up.
 6. If it falls behind, `catch_up()` uses bigger packets, because the packet overhead can

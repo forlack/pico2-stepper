@@ -1,5 +1,8 @@
 # A2 in the motor firmware (2026-12-01)
 
+**Out of date:** this is from before the dynamic cap, and ran from flash, so its CPU
+results are unreliable. See `RESULTS_A2_LOOKAHEAD.md`.
+
 Measured on the Pico with the driver off, using `tests/compare_packing.py` (one run
 per CPU row, so small differences may be noise). **No motor has run with A2.** This
 firmware runs from flash, so don't compare these CPU figures with the RAM results.

@@ -69,14 +69,27 @@ Full tables are in `cpp/benchmarks/RESULTS_A2.md`.
     late step otherwise makes the next limit too tight. This caused needless catch-up at
     150k/s in the motor firmware, but it made almost no difference in the benchmark.
 11. Long packets delay Stop, because several are always queued. With A2's 10 ms packets, a
-    shorter `queue_us` didn't help. A 3 ms cap fixed it but uses more CPU.
+    shorter `queue_us` didn't help. A 3 ms cap fixed it but used more CPU. **Taking back unsent packets on Stop worked
+    better** (about 8 ms, with 10 ms packets).
 12. **Compare A and A2 on the same number of cores.** A gains from two cores as well. On
-    G-code, A2 is 1.32x as fast as A on one core, and 1.12x on two.
+    G-code, A2 is 1.49x as fast as A on one core, and 1.85x on two (`RESULTS_A2_LOOKAHEAD.md`).
 13. On two cores, core 0's measured load is too low for short jobs, because up to 512 spans
     are planned before it's measured. Use look-ahead's planning cost instead.
 14. Don't decide from part of a job. A2 plans all 4,096 G-code moves faster than A, but
     uses more CPU on the first 1,000 at normal speed.
 15. Check a test's own exit code before committing, not the exit code of a search of its output.
+16. **Long refills can hold up the DMA interrupt, because both have the same priority.** With
+    A2, this made output run dry after some stops (6 in 224). Making refills do DMA's work
+    too fixed it. This supports the likely cause in lesson 8, but doesn't prove it.
+17. **The motor firmware's old CPU results from flash weren't reliable either.** It runs
+    from RAM now. Don't compare new results with those in `RESULTS_A2_MOTOR.md`.
+18. **When Stop takes packets back, always rewind the planner too**, even if the whole job is
+    packed. Otherwise the packets that slow down are lost, and the motor stops dead.
+19. Use `length / |dx|` for the step length, not `1 / (dx * (1 / length))`. Float rounding
+    put reversals up to 10 us off.
+20. Test look-ahead accuracy with joined moves and reversals, not just single moves.
+21. Check that a test really ran. A Stop test once measured -398 ms because the moves
+    never started.
 
 ## Klipper
 

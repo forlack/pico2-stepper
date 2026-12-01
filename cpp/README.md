@@ -52,7 +52,8 @@ switches and dashboard don't match.
     ./build.sh test     # planner tests on this computer
     ./build.sh flash    # build and flash. Turn motor power off first
     python3 tests/hardware_test.py   # dry run. Turn motor power off first
-    python3 tests/compare_packing.py # normal and A2: CPU and Stop delay. Same rules
+    python3 tests/joined_test.py     # joined moves, about 4 minutes. Same rules
+    python3 tests/compare_packing.py # CPU and Stop delay, about 3 minutes. Same rules
 
 ## Step-rate benchmark
 
@@ -92,7 +93,7 @@ wire too**.
 
 `quick` tests A and A2 on one core, and A+ and A2+ on two. Use `--modes A,A2,D` to
 choose others. With `--gcode`, it also tests how fast the G-code can run. The latest
-results are in `benchmarks/RESULTS_A2_TWO_CORES.md`. Earlier ones, with D, are in
+results are in `benchmarks/RESULTS_A2_LOOKAHEAD.md`. Earlier ones, with D, are in
 `benchmarks/RESULTS_A2.md` and `benchmarks/RESULTS_ABC.md`.
 
 ## Control
@@ -102,9 +103,22 @@ changes are coarse, moves can end abruptly, and `stop` responds slowly.
 
 **A2 packing** (`set a2 1`, off by default) keeps every step within `limit_us` of its
 ideal time (1 to 25, 10 by default), or half a step gap if that's smaller. It ignores
-`batch_us`, and packets can last up to 3 ms. Stop takes about 30 ms to start braking, the
-same as normal packing. A2 hasn't been tested on a motor yet. Results are in
-`benchmarks/RESULTS_A2_MOTOR.md`.
+`batch_us`, and packets can last up to 10 ms. Stop starts braking after about 8 ms, because
+it takes back packets that have not been sent yet. Normal packing takes about 30 ms. A2 hasn't been tested on a motor yet. Results are in
+`benchmarks/RESULTS_A2_LOOKAHEAD.md`.
+
+**Joined moves** keep their speed from one move to the next, and only stop for reversals,
+the end, Stop, or late moves. They always use A2, with the `accel`, `limit_us` and `queue_us`
+settings. The `speed`, `start` and `a2` settings aren't used.
+
+    join begin
+    j 400 8000 400 8000      # up to 16 moves: STEPS SPEED. Lines must be under 96 characters
+    join end                 # no more moves
+
+Replies include `free_moves`, the space left out of 256. Don't send more moves than that, or
+the whole line is refused. Motion starts once 32 moves are waiting, or after `join end`.
+**Send any command at least once a second, or the motor stops** (`host_timeout`). Single
+moves don't have this timeout. Joined moves haven't been tested on a motor.
 
 ### Dashboard
 
@@ -140,6 +154,7 @@ the queue is. The Pico always reserves 1,024 bytes for the queue (128 batches of
 | `move N` | Move N microsteps with a ramp. The sign sets the direction |
 | `move_const N` | Move at `speed` with no ramp. Can stall the motor |
 | `bench PERIOD STEPS` | Speed test, one step every PERIOD clock cycles. Needs `dry on` |
+| `join begin` / `j ...` / `join end` | Joined moves (see above) |
 | `stop` | Ramp down to a stop, once the queued packets have run |
 | `abort` | Stop pulses now. Position becomes uncertain; the driver stays on |
 | `set NAME VALUE` | `speed`, `accel`, `start`, `batch_us`, `queue_us`, `a2`, `limit_us`. Applies to the next move |
