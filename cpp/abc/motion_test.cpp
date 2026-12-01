@@ -102,8 +102,54 @@ static void test_float_times() {
     CHECK(worst[1] < 0.2 && worst[0] < 0.2 && longest > 50 * 150e3);
 }
 
+// X-only moves of any length, joined at speed. Each reversal comes from rest and goes
+// back to rest, so its two steps are always 2 / sqrt(accel) apart.
+static void test_reversals() {
+    auto source = std::make_unique<MotionSource>();
+    std::mt19937 random(3);
+    double worst = 0;
+    uint32_t reversals = 0;
+    for (int k = 0; k < 1500; ++k) {
+        MotionConfig config;
+        config.accel = std::vector<double>{5000, 20000, 50000, 200000}[random() % 4];
+        config.corner_speed = 0;
+        std::vector<Move> moves;
+        int dir = 1;
+        for (int i = 0; i < 60; ++i) {
+            if (random() % 4 == 0) dir = -dir;
+            moves.push_back({float(dir * int(1 + random() % (k % 2 ? 40 : 6000))), 0,
+                             float(500 + random() % 19500)});
+        }
+        for (bool live : {false, true}) {
+            if (live) {
+                source->begin_live(config);
+                for (const Move& m : moves) CHECK(source->add(m));
+            } else {
+                source->begin(moves.data(), moves.size(), moves.size(), config);
+            }
+            Span span;
+            double last = 0;
+            int last_dir = 0;
+            while (source->next(span)) {
+                for (uint32_t i = 0; i < span.count; ++i) {
+                    const double t = span.time(i) / config.clock_hz;
+                    if (last_dir && span.dir != last_dir) {
+                        worst = std::max(worst, std::fabs(t - last - 2 / std::sqrt(config.accel)) * 1e6);
+                        ++reversals;
+                    }
+                    last = t;
+                    last_dir = span.dir;
+                }
+            }
+        }
+    }
+    printf("%u reversals, worst error %.3f us\n", reversals, worst);
+    CHECK(worst < 0.2);
+}
+
 int main() {
     test_float_times();
+    test_reversals();
     auto source = std::make_unique<MotionSource>();
     auto packer = std::make_unique<Packer>();
     std::vector<std::pair<std::string, std::vector<Move>>> jobs;

@@ -170,6 +170,7 @@ bool MotionSource::start_block() {
 
     // Floats are accurate enough for short moves. Up to 2,000 microsteps, they put some
     // steps 1 us off. Longer moves need planning less often, so doubles cost little.
+    length_ = b.length;
     short_ = b.length <= kShortLength && plan_short(b, end2);
     if (!short_) plan_long(b, entry2_, end2);
     entry2_ = end2;
@@ -186,15 +187,17 @@ bool MotionSource::start_block() {
     used_ = 0;
     if (steps_) {
         dir_ = steps > 0 ? 1 : -1;
+        // Work out ds from the length, not 1 / ux. ux can be rounded to just under 1
+        // even when only X moves, which adds up to 10 us over a long move.
         const int64_t gap = position_ * kOne + dir_ * (kOne / 2) - x_;  // to the first step
         const int64_t ahead = std::max<int64_t>(0, dir_ * gap);
         if (short_) {
             per_step_ = std::fabs(b.ux);
-            ds_f_ = 1 / per_step_;
+            ds_f_ = b.length / std::fabs(b.dx);
             s_first_f_ = static_cast<float>(static_cast<uint32_t>(ahead)) * (1 / float(kOne)) * ds_f_;
             phase_start_f_ = 0;
         } else {
-            ds_ = 1 / std::fabs(b.ux);
+            ds_ = static_cast<double>(b.length) / std::fabs(static_cast<double>(b.dx));
             s_first_ = static_cast<double>(ahead) / double(kOne) * ds_;
             phase_start_ = 0;
         }
@@ -250,7 +253,9 @@ bool MotionSource::next_short(Span& out) {
                 out.spacing = out.step_time;
             } else {
                 out.step_time = 0;
-                out.first = slowing ? p.length - first : first;
+                // Rounding can make the phases slightly longer or shorter than the move.
+                // Near a stop that matters most, so measure from the end of the move.
+                out.first = slowing ? length_ - (s_first_f_ + static_cast<float>(used_) * ds_f_) : first;
                 out.spacing = slowing ? -ds_f_ : ds_f_;
             }
         }
@@ -283,6 +288,8 @@ bool MotionSource::next_long(Span& out) {
             }
         }
         if (n) {
+            // As in next_short(), measure slowing down from the end of the move.
+            if (p.accel < 0) first = p.length - (length_ - (s_first_ + used_ * ds_));
             out.count = n;
             out.dir = dir_;
             out.step_time = p.accel == 0 ? static_cast<float>(ds_) / static_cast<float>(p.v0) : 0;

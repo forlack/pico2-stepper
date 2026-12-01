@@ -117,6 +117,7 @@ private:
     int phase_ = 3, last_phase_ = 2;
     float phase_start_f_ = 0, s_first_f_ = 0, ds_f_ = 0, per_step_ = 0;  // per_step_ = 1 / ds
     double phase_start_ = 0, s_first_ = 0, ds_ = 0;
+    float length_ = 0;  // of the whole move
     uint32_t steps_ = 0, used_ = 0;
     int dir_ = 1;
 };
