@@ -65,7 +65,45 @@ static void test_two_cores(const std::vector<std::pair<std::string, std::vector<
     printf("two cores: %u packets matched one core (packing waited for spans %u times)\n", packets, waits);
 }
 
+// Step times for single moves, against a separate calculation in doubles. This covers
+// the longest stretches that use float math, up to 100 ms and 1,024 microsteps.
+static void test_float_times() {
+    auto source = std::make_unique<MotionSource>();
+    double worst[2]{}, longest = 0;  // [1] = steps that used floats
+    uint32_t fast_steps = 0;
+    for (double accel : {2000.0, 10000.0, 50000.0, 240000.0, 2e6, 2e7})
+        for (double speed : {200.0, 2000.0, 16000.0, 100000.0, 1e6})
+            for (int length : {1, 2, 7, 80, 200, 500, 1000, 1024, 1500, 2000, 2050, 5000}) {
+                MotionConfig config;
+                config.accel = accel;
+                const Move move{float(length), 0, float(speed)};
+                source->begin(&move, 1, 1, config);
+                const double peak = std::min(speed, std::sqrt(accel * length));
+                const double ramp = peak * peak / (2 * accel);
+                const double total = 2 * peak / accel + (length - 2 * ramp) / peak;
+                int i = 0;
+                Span span;
+                while (source->next(span)) {
+                    if (span.fast) longest = std::max(longest, span.time(span.count - 1) - span.time(0));
+                    for (uint32_t k = 0; k < span.count; ++k, ++i) {
+                        const double x = i + 0.5, left = length - x;
+                        const double want = x < ramp ? std::sqrt(2 * x / accel)
+                                          : left < ramp ? total - std::sqrt(2 * left / accel)
+                                          : peak / accel + (x - ramp) / peak;
+                        worst[span.fast] = std::max(worst[span.fast], std::fabs(
+                            span.time(k) / config.clock_hz - want) * 1e6);
+                        fast_steps += span.fast;
+                    }
+                }
+                CHECK(i == length);
+            }
+    printf("step times: worst error %.3f us with floats (%u steps, up to %.1f ms), %.3f us with doubles\n",
+           worst[1], fast_steps, longest / 150e3, worst[0]);
+    CHECK(worst[1] < 0.2 && worst[0] < 0.2 && longest > 50 * 150e3);
+}
+
 int main() {
+    test_float_times();
     auto source = std::make_unique<MotionSource>();
     auto packer = std::make_unique<Packer>();
     std::vector<std::pair<std::string, std::vector<Move>>> jobs;

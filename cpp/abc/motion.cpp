@@ -98,8 +98,9 @@ bool MotionSource::start_block() {
     --ready_;
     ++done_;
 
-    // Floats are accurate enough for short moves. Long ones need doubles.
-    if (b.length <= 2000) plan_phases<float>(b, entry2_, end2);
+    // Floats are accurate enough for short moves. Up to 2,000 microsteps, they put some
+    // steps 1 us off. Longer moves need planning less often, so doubles cost little.
+    if (b.length <= 256) plan_phases<float>(b, entry2_, end2);
     else plan_phases<double>(b, entry2_, end2);
     entry2_ = end2;
     phase_start_ = 0;
@@ -147,8 +148,9 @@ bool MotionSource::next(Span& out) {
                 out.count = n;
                 out.dir = dir_;
                 out.step_time = p.accel == 0 ? static_cast<float>(ds_) / static_cast<float>(p.v0) : 0;
-                // Up to 10 ms and 256 microsteps, float rounding is well under 1 us.
-                out.fast = p.duration <= 1.5e6 && p.length <= 256;
+                // Within these limits (100 ms and 1,024 microsteps), motion_test checks
+                // that steps are less than 0.2 us off.
+                out.fast = p.duration <= 1.5e7 && p.length <= 1024;
                 if (out.fast) {
                     const bool slowing = p.accel < 0;
                     out.from = slowing ? time_ + p.duration : time_;
@@ -439,13 +441,18 @@ bool Packer::next_merged(LinearPacket& out) {
             continue;
         }
 
-        // Speeding up or slowing down: add pieces short enough to be nearly straight.
+        // Speeding up or slowing down. If the next step can't join, nothing longer can.
+        // This needs no new step time, and the next packet starts with this step.
+        Periods with_first = periods;
+        if (!with_first.add(n + 1, first, error_limit(first - previous))) break;
+
+        // Add pieces short enough to be nearly straight.
         uint32_t m = std::min(piece, most);
-        bool good = false;
-        for (;;) {
-            int32_t last = first, bend = 0;
-            if (m > 1) {
-                last = static_cast<int32_t>(span_.time(index_ + m - 1) - base);
+        int32_t last = first;
+        while (m > 1) {
+            last = static_cast<int32_t>(span_.time(index_ + m - 1) - base);
+            if (last <= longest) {
+                int32_t bend = 0;
                 if (m > 2) {
                     const int32_t mid = static_cast<int32_t>(m - 1) / 2;
                     const int32_t straight = first + static_cast<int32_t>(
@@ -453,27 +460,28 @@ bool Packer::next_merged(LinearPacket& out) {
                     const int32_t at = static_cast<int32_t>(span_.time(index_ + mid) - base);
                     bend = at > straight ? at - straight : straight - at;
                 }
-            }
-            if (m == 1 || (bend * 4 <= static_cast<int32_t>(tolerance_) && last <= longest)) {
-                const int32_t gap = m > 1 ? (last - first) / static_cast<int32_t>(m - 1)
-                                          : first - previous;
-                // The bend is close to its largest near the middle, so add a margin.
-                const int32_t limit = error_limit(gap) - bend - bend / 4 - (bend ? 2 : 0);
-                Periods trial = periods;
-                if (trial.add(n + 1, first, limit) && (m == 1 || trial.add(n + m, last, limit))) {
-                    periods = trial;
-                    previous = last;
-                    good = true;
-                    break;
+                if (bend * 4 <= static_cast<int32_t>(tolerance_)) {
+                    // The bend is close to its largest near the middle, so add a margin.
+                    const int32_t gap = (last - first) / static_cast<int32_t>(m - 1);
+                    const int32_t limit = error_limit(gap) - bend - bend / 4 - (bend ? 2 : 0);
+                    Periods trial = periods;
+                    if (trial.add(n + 1, first, limit) && trial.add(n + m, last, limit)) {
+                        periods = trial;
+                        break;
+                    }
                 }
             }
-            if (m == 1) break;
             m /= 2;
             shrinking = true;
             // Do not spend time chasing a few more steps for a long packet.
-            if (m * 8 < n) break;
+            if (m * 8 < n) m = 0;
         }
-        if (!good) break;
+        if (m == 0) break;
+        if (m == 1) {
+            periods = with_first;
+            last = first;
+        }
+        previous = last;
         n += m;
         largest = std::max(largest, m);
         advance(m);
