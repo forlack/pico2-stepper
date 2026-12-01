@@ -16,7 +16,7 @@ struct Packet {
 // comes overhead + k * period cycles after the last step of the packet before.
 class MergedPacker {
 public:
-    static constexpr double kMaxPacketSeconds = 0.003;  // longer delays Stop. One gap can still be longer
+    static constexpr double kMaxPacketSeconds = 0.010;  // one gap can still be longer
 
     MergedPacker(uint32_t clock_hz, uint32_t overhead_cycles)
         : clock_(clock_hz), overhead_(overhead_cycles) {}
@@ -25,6 +25,14 @@ public:
     void begin(uint32_t steps, double start_speed, double speed, double accel,
                double limit_us, uint32_t min_period_cycles);
     void next(Packet& out);         // only call while there are steps left
+    // Where packing has got to. rewind() takes back every packet made since mark(),
+    // but only if decelerate_to_stop() has not been called in between.
+    struct Mark {
+        uint32_t index, late;
+        double last, last_ideal;
+    };
+    Mark mark() const { return {index_, late_, last_, last_ideal_}; }
+    void rewind(const Mark& mark);
     uint32_t decelerate_to_stop();  // replans from the newest packed step. Returns the steps left
 
     double speed() const;  // ideal speed at the newest packed step

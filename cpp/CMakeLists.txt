@@ -10,6 +10,9 @@ add_executable(stepper src/main.cpp src/planner.cpp src/merged_packer.cpp src/pi
 pico_generate_pio_header(stepper ${CMAKE_CURRENT_LIST_DIR}/src/stepper.pio)
 target_compile_options(stepper PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)
 target_link_libraries(stepper PRIVATE pico_stdlib hardware_pio hardware_dma hardware_irq hardware_sync)
+# Run from RAM. Waiting for flash makes refills slower, and moving code around in
+# flash changes how slow.
+pico_set_binary_type(stepper copy_to_ram)
 pico_enable_stdio_usb(stepper 1)
 pico_enable_stdio_uart(stepper 0)
 pico_add_extra_outputs(stepper)

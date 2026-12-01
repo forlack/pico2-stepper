@@ -30,6 +30,15 @@ public:
     void decelerate_to_stop(); // shorten the move to its braking distance
     void cancel() { remaining_ = 0; }
 
+    // A2 only. See MergedPacker::Mark.
+    struct Mark {
+        MergedPacker::Mark packer;
+        uint32_t remaining, planned;
+        uint64_t cycles;
+    };
+    Mark mark() const { return {merged_.mark(), remaining_, planned_, cycles_}; }
+    void rewind(const Mark& mark);
+
     bool done() const { return remaining_ == 0; }
     double speed() const { return v_; }
     uint32_t planned_steps() const { return planned_; }

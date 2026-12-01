@@ -68,7 +68,8 @@ struct Merged {
 };
 
 // Rebuilds every step time from the A2 packets and checks it against the ideal.
-static Merged run_merged(uint32_t steps, MotionParams p, int stop_after = -1) {
+// `extra` packets are made just before Stop, and then taken back.
+static Merged run_merged(uint32_t steps, MotionParams p, int stop_after = -1, int extra = 0) {
     p.merged = true;
     Planner planner(kClock, kOverhead, kMinPeriod);
     planner.begin(steps, p);
@@ -115,6 +116,12 @@ static Merged run_merged(uint32_t steps, MotionParams p, int stop_after = -1) {
         CHECK(r.steps == planner.planned_steps() && std::llround(last + kMinPeriod) == (long long)planner.planned_cycles());
         CHECK(planner.speed() <= p.speed * (1 + 1e-9) && planner.speed() >= v0 * (1 - 1e-6));
         if (int(++r.packets) == stop_after) {
+            const auto mark = planner.mark();
+            const double speed = planner.speed();
+            Packet unused;
+            for (int i = 0; i < extra; ++i) planner.next(unused);
+            planner.rewind(mark);
+            CHECK(planner.planned_steps() == r.steps && planner.speed() == speed);
             const double v = planner.speed(), t = ideal(r.steps - 0.5);
             planner.decelerate_to_stop();
             if (p.accel <= 0) {
@@ -151,12 +158,14 @@ static int test_merged() {
                     for (uint32_t steps : {1u, 2u, 7u, 1000u, 25600u}) {
                         MotionParams p{speed, accel, start, 2000};
                         p.limit_us = limit;
-                        for (int stop : {-1, 1, 2, 5, 50, 300}) {
-                            const Merged r = run_merged(steps, p, stop);
-                            worst = std::fmax(worst, r.worst_us);
-                            fastest = std::fmax(fastest, r.fastest);
-                            ++cases;
-                        }
+                        for (int stop : {-1, 1, 2, 5, 50, 300})
+                            for (int extra : {0, 1, 8, 128}) {
+                                if (stop < 0 && extra) continue;
+                                const Merged r = run_merged(steps, p, stop, extra);
+                                worst = std::fmax(worst, r.worst_us);
+                                fastest = std::fmax(fastest, r.fastest);
+                                ++cases;
+                            }
                     }
     MotionParams fast{150000, 2000000, 80, 2000};
     run_merged(3000000, fast);

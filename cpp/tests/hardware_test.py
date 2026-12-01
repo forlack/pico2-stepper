@@ -134,6 +134,32 @@ def main():
             assert f["result"] == "complete" and f["position"] == position, f
         print(f"{name}: 20 abort-and-restart cycles passed")
 
+    # A2: Stop takes back unsent packets and plans a new ramp. It must not run dry.
+    results = {}
+    for i in range(60):
+        speed, accel = ((2000, 8000), (20000, 50000), (50000, 200000), (150000, 2000000))[i % 4]
+        command = "move_const" if i % 15 == 14 else "move"
+        steps = (1000000, speed // 5)[i % 5 == 4]  # some are nearly finished
+        pico.settings(speed=speed, accel=accel, a2=1, limit_us=(1, 10, 25)[i % 3],
+                      queue_us=(5000, 20000, 100000)[i // 4 % 3])
+        pico.ok(f"{command} {steps}")
+        time.sleep(0.005 + 0.0113 * (i * 7 % 30))
+        # If the move has already ended, "finished" comes before the reply to stop.
+        pico.s.write(b"stop\n")
+        seen = {}
+        while len(seen) < 2:
+            m = pico.wait_for("ok", "error", "finished", timeout=10)
+            assert m["type"] != "error", (i, m)
+            seen[m["type"]] = m
+        f = seen["finished"]
+        position += f["emitted_steps"]
+        assert f["result"] in ("stopped", "complete"), f
+        assert f["emitted_steps"] == f["planned_steps"] <= steps and f["position"] == position, f
+        assert f["late_steps"] == 0 and -100 <= f["elapsed_us"] - f["planned_us"] <= 2500, f
+        results[f["result"]] = results.get(f["result"], 0) + 1
+    print("60 A2 stops passed:", results)
+    assert results.get("stopped", 0) >= 40, results
+
     for bad in ("set a2 2", "set a2 0.5", "set limit_us 0.9", "set limit_us 26"):
         assert pico.send(bad)["type"] == "error", bad
     for bad in ("bench 4 1000", "bench 2 1000 fast", "bench 5 1000 other", "spin 0", "spin 10 x"):

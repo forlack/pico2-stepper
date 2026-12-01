@@ -131,8 +131,8 @@ def main():
         assert queued == (10 if batch_us == 2000 else 4)
     # A2 counts come from the C++ planner too. The estimate is within about 10%.
     for steps, speed, accel, limit_us, actual in (
-            (25600, 6000, 8000, 2, 1820), (25600, 6000, 8000, 10, 1736),
-            (100000, 50000, 100000, 2, 1042), (300000, 150000, 2000000, 25, 740)):
+            (25600, 6000, 8000, 2, 928), (25600, 6000, 8000, 10, 627),
+            (100000, 50000, 100000, 2, 684), (300000, 150000, 2000000, 25, 289)):
         values = dict(original, speed=speed, accel=accel, batch_us=2000, limit_us=limit_us, a2=1)
         assert abs(dashboard.estimate_move(steps, values)[0] / actual - 1) <= 0.11, values
     fast = dict(original, speed=150000, accel=2000000, batch_us=500, queue_us=100000)

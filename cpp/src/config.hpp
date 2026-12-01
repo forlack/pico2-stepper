@@ -14,4 +14,11 @@ constexpr uint32_t kDirSetupUs = 5;
 constexpr uint32_t kEnableDelayUs = 2000;
 
 constexpr int32_t kRefillPeriodUs = 1000;
+
+// A2: only send the next packet to DMA and PIO when less than this much motion is
+// left there. Stop can't take packets back from them. This must cover a late refill.
+constexpr uint32_t kCommitUs = 5000;
+// A2: a refill stops planning after this long, so refills don't run back to back. The
+// last packet can go over, so keep this well below kRefillPeriodUs.
+constexpr uint32_t kMaxPlanUs = 500;
 }  // namespace config

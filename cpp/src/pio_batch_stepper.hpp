@@ -67,7 +67,7 @@ public:
     const char* spin(uint32_t iterations, bool timer_off, SpinResult& out);
     Profile profile();  // since the last move started
     const char* zero();
-    void stop();           // controlled: ramps down after the queued packets
+    void stop();           // controlled: ramps down. A2 first takes back unsent packets
     void abort();          // immediate: drops queued steps, driver stays enabled
 
     StepperStatus status();
@@ -82,8 +82,11 @@ private:
     static bool timer_callback(repeating_timer_t* timer);
     static void dma_irq();
     void tick();
-    void fill();
+    void fill(uint32_t max_cycles);
+    bool can_commit() const;
+    void take_back_unsent();
     void start_dma();
+    void service_dma();
     void on_dma_done();
     void start_timer();
     void configure_pulses(const BenchPulse& bench, bool merged);
@@ -107,8 +110,11 @@ private:
     repeating_timer_t timer_{};
 
     Words ring_[kRingSize]{};
+    Planner::Mark marks_[kRingSize]{};  // A2: the planner just before each packet
     uint32_t head_ = 0, tail_ = 0, dma_packets_ = 0;  // head/tail run freely
     uint64_t queued_cycles_ = 0, queue_target_cycles_ = 0;
+    uint64_t committed_cycles_ = 0;  // A2: all motion sent to DMA in this move
+    bool merged_ = false;            // this move uses A2
 
     bool enabled_ = false, dry_run_ = false, moving_ = false;
     bool stop_requested_ = false, stall_armed_ = false, drain_check_ = false;

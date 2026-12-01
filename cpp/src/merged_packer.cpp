@@ -91,6 +91,15 @@ double MergedPacker::speed() const {
     return std::sqrt(std::max(0.0, p.v0 * p.v0 + 2 * p.accel * (x - p.x0)));
 }
 
+void MergedPacker::rewind(const Mark& mark) {
+    index_ = mark.index;
+    late_ = mark.late;
+    last_ = mark.last;
+    last_ideal_ = mark.last_ideal;
+    phase_ = 0;  // next() moves on to the right one
+    guess_ = 1;
+}
+
 uint32_t MergedPacker::decelerate_to_stop() {
     if (accel_ <= 0 || index_ == 0) {
         total_ = index_;

@@ -63,6 +63,14 @@ void Planner::next_batch(Packet& out) {
     v_ = v_end;
 }
 
+void Planner::rewind(const Mark& mark) {
+    merged_.rewind(mark.packer);
+    remaining_ = mark.remaining;
+    planned_ = mark.planned;
+    cycles_ = mark.cycles;
+    v_ = merged_.speed();
+}
+
 void Planner::decelerate_to_stop() {
     if (p_.merged) {
         remaining_ = merged_.decelerate_to_stop();

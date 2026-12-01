@@ -13,7 +13,7 @@ struct MotionConfig {
     double tolerance = 300;       // largest timing error from packing, in cycles
     double min_gap = 900;         // shortest time between steps, in cycles
     uint32_t max_count = 512;     // most steps in one packet
-    double max_packet_time = 450e3;  // A2: do not extend a packet past this (3 ms, as in the motor firmware)
+    double max_packet_time = 1.5e6;  // A2: do not extend a packet past this (10 ms, as in the motor firmware)
     bool half_gap_limit = true;   // also keep errors under half the step spacing
 };
 

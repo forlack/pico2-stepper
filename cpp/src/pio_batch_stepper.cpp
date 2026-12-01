@@ -219,7 +219,9 @@ const char* PioBatchStepper::move(int32_t steps, const MotionParams& params, uin
     configure_pulses(bench, plan.merged);
     profile_ = {};
     head_ = tail_ = dma_packets_ = 0;
-    queued_cycles_ = 0;
+    queued_cycles_ = committed_cycles_ = 0;
+    merged_ = plan.merged;
+    start_us_ = 0;  // not started
     queue_target_cycles_ = static_cast<uint64_t>(clock_hz_ / 1000000) * queue_us;
     stop_requested_ = stall_armed_ = drain_check_ = finished_event_ = false;
     result_ = MoveResult::None;
@@ -229,10 +231,7 @@ const char* PioBatchStepper::move(int32_t steps, const MotionParams& params, uin
     planner_.begin(steps > 0 ? static_cast<uint32_t>(steps) : 0u - static_cast<uint32_t>(steps),
                    plan);
     moving_ = true;
-    // fill() plans the whole first queue (up to about 1 ms) and only then starts
-    // DMA, so take the start time afterwards.
-    fill();
-    start_us_ = time_us_64();
+    fill(UINT32_MAX);
     return nullptr;
 }
 
@@ -246,9 +245,24 @@ const char* PioBatchStepper::zero() {
 
 void PioBatchStepper::stop() {
     IrqLock lock;
-    if (!moving_ || stop_requested_ || planner_.done()) return;
+    if (!moving_ || stop_requested_) return;
+    if (merged_) take_back_unsent();
+    if (planner_.done()) return;
     stop_requested_ = true;
     planner_.decelerate_to_stop();
+    // The next refill plans the ramp down. DMA and PIO already have enough until then.
+}
+
+// Interrupts must be off. DMA never reads past dma_packets_, so the rest can go.
+void PioBatchStepper::take_back_unsent() {
+    const uint32_t first = tail_ + dma_packets_;
+    if (first == head_) return;
+    planner_.rewind(marks_[first % kRingSize]);
+    while (head_ != first) {
+        --head_;
+        --planned_packets_;
+        queued_cycles_ -= packet_cycles(ring_[head_ % kRingSize]);
+    }
 }
 
 void PioBatchStepper::abort() {
@@ -291,15 +305,17 @@ void PioBatchStepper::tick() {
         }
         return;
     }
-    fill();
+    fill(merged_ ? us_to_cycles(config::kMaxPlanUs) : UINT32_MAX);
 }
 
-void PioBatchStepper::fill() {
+void PioBatchStepper::fill(uint32_t max_cycles) {
+    const uint32_t start = m33_hw->dwt_cyccnt;
     Packet packet;
     // Always keep a full DMA block ready, even when packets are long.
     while (head_ - tail_ < kRingSize &&
            (queued_cycles_ < queue_target_cycles_ || head_ - tail_ < kMaxDmaPackets) &&
-           !planner_.done()) {
+           !planner_.done() && m33_hw->dwt_cyccnt - start < max_cycles) {
+        if (merged_) marks_[head_ % kRingSize] = planner_.mark();
         {
             CycleTimer timer(profile_.plan);
             planner_.next(packet);
@@ -309,8 +325,20 @@ void PioBatchStepper::fill() {
         queued_cycles_ += packet_cycles(w);
         ++head_;
         ++planned_packets_;
+        // The DMA interrupt can't interrupt a refill, and would even wait for several
+        // in a row. Do its work here too, so output never waits for planning.
+        if (merged_) {
+            service_dma();
+            start_dma();
+        }
     }
     start_dma();
+}
+
+// A2: true if less than kCommitUs of motion is left in DMA and PIO.
+bool PioBatchStepper::can_commit() const {
+    const uint64_t played = start_us_ ? (time_us_64() - start_us_) * (clock_hz_ / 1000000) : 0;
+    return committed_cycles_ < played + uint64_t(config::kCommitUs) * (clock_hz_ / 1000000);
 }
 
 void PioBatchStepper::start_dma() {
@@ -319,17 +347,31 @@ void PioBatchStepper::start_dma() {
     uint32_t n = head_ - tail_;
     if (n > kMaxDmaPackets) n = kMaxDmaPackets;
     if (n > kRingSize - index) n = kRingSize - index;
+    if (merged_) {  // send only as many as needed. A later refill sends the rest
+        uint32_t ready = 0;
+        while (ready < n && can_commit()) {
+            committed_cycles_ += packet_cycles(ring_[index + ready]);
+            ++ready;
+        }
+        if (!ready) return;
+        n = ready;
+    }
     dma_packets_ = n;
     __dmb();  // packets must be in RAM before DMA reads them
     dma_channel_transfer_from_buffer_now(dma_, &ring_[index], n * 2);
+    // Output starts now. A2 may still be planning the rest of its first queue.
+    if (!start_us_) start_us_ = time_us_64();
 }
 
 void PioBatchStepper::dma_irq() {
-    if (instance_ && dma_channel_get_irq0_status(instance_->dma_)) {
-        CycleTimer timer(instance_->profile_.dma);
-        dma_channel_acknowledge_irq0(instance_->dma_);
-        instance_->on_dma_done();
-    }
+    if (instance_) instance_->service_dma();
+}
+
+void PioBatchStepper::service_dma() {
+    if (!dma_channel_get_irq0_status(dma_)) return;  // fill() may have done it already
+    CycleTimer timer(profile_.dma);
+    dma_channel_acknowledge_irq0(dma_);
+    on_dma_done();
 }
 
 void PioBatchStepper::on_dma_done() {

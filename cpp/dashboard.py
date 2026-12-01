@@ -40,7 +40,7 @@ RPM_SETTINGS = {"speed": "µsteps/s", "accel": "µsteps/s²", "start": "µsteps/
 BATCH_BYTES = 8     # two 32-bit words
 RING_BATCHES = 128  # this memory is always reserved, whatever the move
 MIN_QUEUED = 4
-A2_MAX_BATCH = 0.003  # seconds
+A2_MAX_BATCH = 0.010  # seconds
 
 
 def estimate_move(steps, values):
