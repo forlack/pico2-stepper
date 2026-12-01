@@ -10,16 +10,19 @@ import time
 import tkinter as tk
 from collections import deque
 from pathlib import Path
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 
 import serial
 from serial.tools import list_ports
+
+import gcode
 
 FULL_STEPS_PER_TURN = 200
 MICROSTEPS = {"Full step": 1, "1/2": 2, "1/4": 4, "1/8": 8, "1/16": 16, "1/32": 32}
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "stepper-dashboard.json"
 MAX_MOVE = 1_000_000_000
 POLL_MS = 150
+RUN_POLL_MS = 30     # faster while G-code runs, to keep the Pico's move queue full
 REPLY_TIMEOUT = 2.0
 BRAKE_TIMEOUT = 5.0  # on exit: abort if a normal stop takes longer than this
 
@@ -34,12 +37,22 @@ SETTINGS = [
     ("limit_us", "A2 timing limit (µs)", 1, 25, 1),
 ]
 PACKING = {"Normal (fixed batch length)": 0, "A2 (timing limit)": 1}  # the Pico's "a2" setting
+# G-code limits, in real units, so they don't depend on microstepping.
+GCODE_SETTINGS = [
+    ("max_speed", "Max speed (mm/s)", 450),
+    ("max_accel", "Max acceleration (mm/s²)", 600),
+    ("mm_per_turn", "mm per turn (motor)", 30),
+]
+MAX_LINE = 90  # the Pico's limit for a command is just over this
 RPM_SETTINGS = {"speed": "µsteps/s", "accel": "µsteps/s²", "start": "µsteps/s"}
 
 # These match the firmware (pio_batch_stepper.hpp).
 BATCH_BYTES = 8     # two 32-bit words
 RING_BATCHES = 128  # this memory is always reserved, whatever the move
 MIN_QUEUED = 4
+# What Stop needs to take packets back. Always reserved too.
+REWIND_A2 = 40 * RING_BATCHES
+REWIND_JOINED = 112 * RING_BATCHES
 A2_MAX_BATCH = 0.010  # seconds
 
 
@@ -141,6 +154,36 @@ class Link:
             pass
 
 
+class GcodeRun:
+    """A running program. Stop, Abort, errors and disconnects all end it."""
+
+    def __init__(self, program, accel, test):
+        self.program, self.accel, self.test = program, accel, test
+        self.state = "settings"  # then "moving" and "pausing", for each job
+        self.stopping = False    # once true, never send another move
+        self.job = 0
+        self.sent = 0            # moves in this job
+        self.ended = False       # "join end" has been sent
+        self.free = 0            # room in the Pico's queue when it last replied
+        self.unanswered = 0      # moves it hasn't replied about since
+        self.timer = None        # for a pause
+
+    def next_line(self):
+        """The next moves as one command, or None. Never more than the Pico has room for."""
+        moves = self.program.jobs[self.job].moves
+        line, count = "j", 0
+        while (self.sent + count < len(moves) and count < 16
+               and count < self.free - self.unanswered):
+            steps, speed = moves[self.sent + count]
+            more = f"{line} {steps} {speed:.7g}"
+            if len(more) > MAX_LINE:
+                break
+            line, count = more, count + 1
+        self.sent += count
+        self.unanswered += count
+        return (line, count) if count else None
+
+
 class App:
     def __init__(self, root, port=None):
         self.root = root
@@ -148,11 +191,22 @@ class App:
         self.link = None
         self.status = None
         self.move_token = None   # identifies the move waiting for its settings
+        self.gcode_run = None    # a GcodeRun while a program is running
+        self.dry_by_us = False   # we turned dry run on, so turn it off again
         self.shutdown = None     # {"then": function, "started": time} while closing
         self.last_poll = 0.0
         self.vars = {name: tk.StringVar() for name, *_ in SETTINGS}
         self.packing = tk.StringVar(value=next(iter(PACKING)))
         self.microsteps = self._load_microsteps()
+        saved = self._load_config().get("gcode")
+        saved = saved if isinstance(saved, dict) else {}
+        self.gcode_vars = {}
+        for name, _label, default in GCODE_SETTINGS:
+            value = saved.get(name)
+            good = type(value) in (int, float) and math.isfinite(value) and value > 0
+            self.gcode_vars[name] = tk.StringVar(value=f"{value if good else default:.10g}")
+        self.x_only = tk.BooleanVar(value=False)
+        self.test_run = tk.BooleanVar(value=False)
         self.microstep_choice = tk.StringVar(value=self._microstep_name())
         self._build()
         root.protocol("WM_DELETE_WINDOW", lambda: self.begin_shutdown(root.destroy))
@@ -176,12 +230,29 @@ class App:
     def _microstep_name(self):
         return next(name for name, value in MICROSTEPS.items() if value == self.microsteps)
 
-    def _load_microsteps(self):
+    def _load_config(self):
         try:
-            value = json.loads(CONFIG.read_text())["microsteps"]
-        except (OSError, ValueError, KeyError, TypeError):
-            return 4
-        return value if value in MICROSTEPS.values() else 4
+            config = json.loads(CONFIG.read_text())
+        except (OSError, ValueError):
+            return {}
+        return config if isinstance(config, dict) else {}
+
+    def _load_microsteps(self):
+        value = self._load_config().get("microsteps")
+        return value if type(value) is int and value in MICROSTEPS.values() else 4
+
+    def _save_config(self):
+        config = self._load_config()
+        config["microsteps"] = self.microsteps
+        try:
+            config["gcode"] = self.read_limits()
+        except ValueError:
+            pass  # keep the last good ones
+        try:
+            CONFIG.parent.mkdir(parents=True, exist_ok=True)
+            CONFIG.write_text(json.dumps(config) + "\n")
+        except OSError as error:
+            self.log(f"Could not save the settings: {error}")
 
     def change_microsteps(self):
         new = MICROSTEPS[self.microstep_choice.get()]
@@ -198,11 +269,7 @@ class App:
                 self.distance.set(f"{float(self.distance.get()) * ratio:.10g}")
             except ValueError:
                 pass  # blank or invalid: checked when a move starts
-        try:
-            CONFIG.parent.mkdir(parents=True, exist_ok=True)
-            CONFIG.write_text(json.dumps({"microsteps": new}) + "\n")
-        except OSError as error:
-            self.log(f"Could not save the microstep setting: {error}")
+        self._save_config()
         self.log(f"Microstepping is now {self._microstep_name()} ({self.steps_per_turn:,} per "
                  "turn). RPM and RPM/s are unchanged. The switches must match. "
                  "Click Zero position, because the old count used the old setting.")
@@ -220,6 +287,7 @@ class App:
         self._show_limits()
         self._show_step_rates()
         self._show_estimate()
+        self._show_gcode_limits()
         self._refresh()
 
     # ---- layout ----
@@ -236,10 +304,14 @@ class App:
                   background=[("disabled", "#c9a5a2"), ("active", "#8c1d18")],
                   foreground=[("disabled", "#eeeeee")])
 
-        main = ttk.Frame(self.root, padding=14)
-        main.grid(sticky="nsew")
+        outer = ttk.Frame(self.root, padding=14)
+        outer.grid(sticky="nsew")
         self.root.columnconfigure(0, weight=1)
         self.root.rowconfigure(0, weight=1)
+        outer.columnconfigure((0, 1), weight=1)
+        outer.rowconfigure(0, weight=1)
+        main = ttk.Frame(outer)
+        main.grid(row=0, column=0, sticky="nsew")
         main.columnconfigure(0, weight=1)
         main.rowconfigure(5, weight=1)
 
@@ -344,6 +416,58 @@ class App:
                              "Closing this window stops the motor and turns the driver off.",
                   wraplength=480).grid(sticky="w", pady=(8, 0))
 
+        panel = ttk.LabelFrame(outer, text="G-code (X axis)", padding=10)
+        panel.grid(row=0, column=1, sticky="nsew", padx=(14, 0))
+        self._build_gcode(panel, button)
+
+    def _build_gcode(self, panel, button):
+        panel.columnconfigure(0, weight=1)
+        panel.rowconfigure(1, weight=1)
+        limits = ttk.Frame(panel)
+        limits.grid(row=0, sticky="ew")
+        limits.columnconfigure(2, weight=1)
+        self.gcode_rates = {}
+        for row, (name, label, _default) in enumerate(GCODE_SETTINGS):
+            ttk.Label(limits, text=label).grid(row=row, column=0, sticky="w", pady=2)
+            box = ttk.Entry(limits, textvariable=self.gcode_vars[name], width=11)
+            box.grid(row=row, column=1, padx=8)
+            box.bind("<FocusOut>", lambda _event: self._save_config())
+            self.gcode_rates[name] = ttk.Label(limits)
+            self.gcode_rates[name].grid(row=row, column=2, sticky="w")
+            self.gcode_vars[name].trace_add("write", lambda *_: self._show_gcode_limits())
+        self._show_gcode_limits()
+
+        editor = ttk.Frame(panel)
+        editor.grid(row=1, sticky="nsew", pady=8)
+        editor.columnconfigure(0, weight=1)
+        editor.rowconfigure(0, weight=1)
+        self.gcode_text = tk.Text(editor, width=46, height=16, undo=True, wrap="none",
+                                  font="TkFixedFont")
+        self.gcode_text.grid(sticky="nsew")
+        scroll = ttk.Scrollbar(editor, command=self.gcode_text.yview)
+        scroll.grid(row=0, column=1, sticky="ns")
+        self.gcode_text.configure(yscrollcommand=scroll.set)
+        self.gcode_text.insert("1.0", "; One turn there and back, starting from X0\n"
+                                      "G1 X30 F1000\nG4 P500\nG1 X0\n")
+
+        ttk.Checkbutton(panel, text="X only: skip other axes, M codes and $ commands",
+                        variable=self.x_only, takefocus=False).grid(row=2, sticky="w")
+        ttk.Checkbutton(panel, text="Test run: send pulses with the driver off (the motor "
+                        "won't move)", variable=self.test_run, takefocus=False,
+                        command=self._refresh).grid(row=3, sticky="w")
+        row = ttk.Frame(panel)
+        row.grid(row=4, sticky="ew", pady=8)
+        row.columnconfigure((0, 1, 2), weight=1, uniform="gcode")
+        self.run_button = button(row, "Run", self.run_gcode)
+        for column, widget in enumerate((button(row, "Open file…", self.open_gcode),
+                                         button(row, "Check", self.check_gcode),
+                                         self.run_button)):
+            widget.grid(row=0, column=column, sticky="ew", padx=2)
+        self.gcode_result = ttk.Label(panel, justify="left", wraplength=420)
+        self.gcode_result.grid(row=5, sticky="w")
+        self.gcode_progress = ttk.Label(panel, justify="left", wraplength=420)
+        self.gcode_progress.grid(row=6, sticky="w")
+
     def log(self, text):
         self.log_box.configure(state="normal")
         self.log_box.insert("end", f"{time.strftime('%H:%M:%S')}  {text}\n")
@@ -376,18 +500,21 @@ class App:
         try:
             values, steps = self.read_inputs(1)
         except ValueError:
-            self.estimate.configure(text="Estimate: check the settings and distance\n\n")
+            self.estimate.configure(text="Estimate: check the settings and distance\n\n\n")
             return
         batches, seconds, queued = estimate_move(steps, values)
         self.estimate.configure(text=(
             f"Estimate: about {batches:,} batches, {seconds:,.2f} s\n"
             f"Queue memory at full speed: about {format_bytes(queued * BATCH_BYTES)} ({queued} batches)\n"
-            f"Total sent through the queue: about {format_bytes(batches * BATCH_BYTES)}"))
+            f"Total sent through the queue: about {format_bytes(batches * BATCH_BYTES)}\n"
+            f"Always reserved so Stop can undo: {format_bytes(REWIND_A2)} (A2), "
+            f"{format_bytes(REWIND_JOINED)} (G-code)"))
 
     def _refresh(self):
         s = self.status
         ready = bool(self.link and self.link.synced and s and not self.shutdown)
-        idle = ready and not s["moving"] and self.move_token is None
+        idle = (ready and not s["moving"] and self.move_token is None
+                and self.gcode_run is None)
 
         def allow(widget, allowed):
             widget.state(["!disabled" if allowed else "disabled"])
@@ -402,6 +529,8 @@ class App:
         self.turn_label.configure(text=f"{self.steps_per_turn:,}/turn")
         allow(self.back, idle and s["enabled"])
         allow(self.forward, idle and s["enabled"])
+        # A test run needs the driver off, and a real one needs it on.
+        allow(self.run_button, idle and s["enabled"] != self.test_run.get())
         # Stop and Abort stay usable whenever there is a connection.
         allow(self.stop_button, bool(self.link))
         allow(self.abort_button, bool(self.link))
@@ -413,7 +542,12 @@ class App:
                 label.configure(text="")
             return
         self.position.configure(text=f"{s['position']:,}")
-        self.turns.configure(text=f"{s['position'] / self.steps_per_turn:,.3f} turns")
+        turns = s["position"] / self.steps_per_turn
+        try:
+            mm = f"   •   X{turns * float(self.gcode_vars['mm_per_turn'].get()):,.3f} mm"
+        except ValueError:
+            mm = ""
+        self.turns.configure(text=f"{turns:,.3f} turns{mm}")
         self.speed.configure(text=f"{self.from_pico('speed', s['planned_speed']):,.1f}")
         self.step_rate.configure(text=f"{s['planned_speed']:,.0f} microsteps/s")
         used = s["queued_packets"]
@@ -455,6 +589,10 @@ class App:
         if self.link:
             self.link.close()
         self.link = self.status = self.move_token = None
+        if self.gcode_run:
+            self.gcode_run = None
+            self.gcode_progress.configure(text="Stopped: lost connection to the Pico")
+        self.dry_by_us = False
         self.connection.configure(text="Not connected")
         self._refresh()
 
@@ -491,7 +629,8 @@ class App:
         if self.link and self.link.timed_out():
             self.connection_lost("no reply")
         elif (self.link and self.link.synced and not self.shutdown
-              and time.monotonic() - self.last_poll > POLL_MS / 1000):
+              and time.monotonic() - self.last_poll >
+              (RUN_POLL_MS if self.gcode_run else POLL_MS) / 1000):
             self.last_poll = time.monotonic()
             if not any(command == "status" for command, *_ in self.link.pending):
                 self.send("status", quiet=True)
@@ -517,11 +656,13 @@ class App:
             self.status = m
             self.log(f"Move {m['result']}: {m['emitted_steps']:,} of {m['planned_steps']:,} "
                      f"planned steps in {m['elapsed_us'] / 1e6:.3f} s")
+            self._gcode_finished(m)
         elif self.link.pending:
             command, callback, _sent = self.link.pending.popleft()
             if kind == "status":
                 self.status = m
-            elif kind == "error":
+                self._gcode_room(m)
+            elif kind == "error" and not command.startswith("j "):  # _moves_answered logs those
                 self.log(f"'{command}' failed: {m['message']}")
             if callback:
                 callback(m)
@@ -549,12 +690,15 @@ class App:
     def enable(self):
         if self.status and self.status["dry"]:
             self.send("dry off")
+        self.dry_by_us = False
         self.send("enable")
 
-    def read_settings(self):
+    def read_settings(self, names=None):
         """Return the settings in the Pico's units, or raise ValueError with a message."""
         values = {}
         for name, label, low, high, _step in SETTINGS:
+            if names and name not in names:
+                continue
             try:
                 value = self.to_pico(name, float(self.vars[name].get()))
             except ValueError:
@@ -564,7 +708,8 @@ class App:
                 raise ValueError(f"{label}: must be between {self.from_pico(name, low):,.10g} "
                                  f"and {self.from_pico(name, high):,.10g}{where}")
             values[name] = value
-        values["a2"] = PACKING[self.packing.get()]
+        if not names:
+            values["a2"] = PACKING[self.packing.get()]
         return values
 
     def read_inputs(self, direction):
@@ -620,10 +765,267 @@ class App:
     def stop(self):
         self.move_token = None
         self.send("stop")
+        self._cancel_gcode()
 
     def abort(self):
         self.move_token = None
         self.send("abort")
+        self._cancel_gcode()
+
+    # ---- G-code ----
+
+    def read_limits(self):
+        """Return the G-code limits, or raise ValueError with a message."""
+        values = {}
+        for name, label, _default in GCODE_SETTINGS:
+            try:
+                values[name] = float(self.gcode_vars[name].get())
+            except ValueError:
+                raise ValueError(f"{label}: enter a number") from None
+            if not (values[name] > 0 and math.isfinite(values[name])):
+                raise ValueError(f"{label}: must be more than 0")
+        if not 0.01 <= values["mm_per_turn"] <= 10000:
+            raise ValueError("mm per turn: must be between 0.01 and 10,000")
+        per_mm = self.steps_per_turn / values["mm_per_turn"]
+        for name, label, most in (("max_speed", "Max speed", gcode.PICO_MAX_SPEED),
+                                  ("max_accel", "Max acceleration", gcode.PICO_MAX_ACCEL)):
+            if not 1 <= values[name] * per_mm <= most:
+                raise ValueError(f"{label}: must be between {1 / per_mm:,.4g} and "
+                                 f"{most / per_mm:,.6g} at {self._microstep_name()}")
+        return values
+
+    def _show_gcode_limits(self):
+        try:
+            limits = self.read_limits()
+        except ValueError:
+            for label in self.gcode_rates.values():
+                label.configure(text="")
+            return
+        per_turn = limits["mm_per_turn"]
+        self.gcode_rates["max_speed"].configure(
+            text=f"{limits['max_speed'] * 60 / per_turn:,.0f} RPM  (F{limits['max_speed'] * 60:,.0f})")
+        self.gcode_rates["max_accel"].configure(
+            text=f"{limits['max_accel'] * 60 / per_turn:,.0f} RPM/s")
+        self.gcode_rates["mm_per_turn"].configure(
+            text=f"{self.steps_per_turn / per_turn:,.2f} microsteps/mm")
+
+    def open_gcode(self):
+        path = filedialog.askopenfilename(
+            parent=self.root, title="Open G-code",
+            filetypes=[("G-code", "*.gcode *.nc *.ngc *.g *.txt"), ("All files", "*")])
+        if path:
+            self.load_gcode(path)
+
+    def load_gcode(self, path):
+        try:
+            text = Path(path).read_text(errors="replace")
+        except OSError as error:
+            self.log(f"Can't open {path}: {error}")
+            return
+        self.gcode_text.delete("1.0", "end")
+        self.gcode_text.insert("1.0", text)
+        self.gcode_text.edit_reset()  # so Undo can't bring back the old text
+        self.log(f"Opened {Path(path).name} ({len(text.splitlines()):,} lines)")
+        self.check_gcode()
+
+    def check_gcode(self, position=None):
+        """Show what the program would do. Returns (program, limits), or None if it can't run."""
+        if position is None:
+            position = self.status["position"] if self.status else 0
+        try:
+            limits = self.read_limits()
+        except ValueError as error:
+            self.gcode_result.configure(text=str(error))
+            return None
+        self._save_config()
+        per_mm = self.steps_per_turn / limits["mm_per_turn"]
+        program = gcode.parse(self.gcode_text.get("1.0", "end-1c"), per_mm, limits["max_speed"],
+                              position, self.x_only.get())
+        if program.errors:
+            shown = [f"Line {number}: {message}" for number, message in program.errors[:5]]
+            if len(program.errors) > 5:
+                shown.append("…and more")
+            self.gcode_result.configure(text="Can't run this:\n" + "\n".join(shown))
+            return None
+        if not program.jobs:
+            self.gcode_result.configure(text="There's nothing to run. Every move may already "
+                                             f"be at X{position / per_mm:,.3f}.")
+            return None
+        seconds, top = gcode.estimate(program, limits["max_accel"] * per_mm)
+        moves = program.moves
+        distance = sum(abs(steps) for steps, _speed in moves) / per_mm
+        lines = [f"{len(moves):,} moves, {distance:,.1f} mm, from X{position / per_mm:,.3f} to "
+                 f"X{program.end:,.3f}",
+                 f"About {seconds:,.1f} s, up to {top / per_mm:,.1f} mm/s "
+                 f"({top * 60 / self.steps_per_turn:,.0f} RPM)"]
+        if program.slowed:
+            some = ", ".join(str(n) for n in program.slowed[:8])
+            more = "…" if len(program.slowed) > 8 else ""
+            lines.append(f"{len(program.slowed):,} moves slowed to the max speed (lines {some}{more})")
+        if program.skipped:
+            lines.append(f"X only: skipped parts of {program.skipped:,} lines")
+        if program.too_short:
+            lines.append(f"{program.too_short:,} moves are under a microstep, so they're "
+                         "added to the next one")
+        self.gcode_result.configure(text="\n".join(lines))
+        return program, limits
+
+    def run_gcode(self):
+        if not self.run_button.instate(["!disabled"]) or self.gcode_run:
+            return
+        # The position shown may be old, e.g. just after Zero position, so ask for it.
+        run = self.gcode_run = GcodeRun(None, None, self.test_run.get())
+        if self.send("status", lambda m: self._prepare_gcode(run, m), quiet=True):
+            self._refresh()
+
+    def _prepare_gcode(self, run, m):
+        if self.gcode_run is not run:
+            return
+        checked = self.check_gcode(m["position"]) if not m["moving"] else None
+        if not checked:
+            self._end_gcode(run, "Not started" + (": the motor is moving" if m["moving"] else ""))
+            return
+        if not run.test and not m["position_certain"]:
+            self.log("The position is uncertain, so X0 may not be where you expect. "
+                     "Stop and click Zero position if that matters.")
+        program, limits = checked
+        run.program = program
+        run.accel = limits["max_accel"] * self.steps_per_turn / limits["mm_per_turn"]
+        try:
+            settings = self.read_settings(("limit_us", "queue_us"))
+        except ValueError as error:
+            self._end_gcode(run, f"Not started: {error}")
+            return
+        commands = [f"set {name} {value:.10g}" for name, value in settings.items()]
+        if run.test:
+            commands.insert(0, "dry on")
+            self.dry_by_us = True
+        waiting = [len(commands)]
+
+        def accepted(reply):
+            if self.gcode_run is not run:
+                return
+            if reply["type"] == "error":
+                self._end_gcode(run, "Not started: the Pico refused a setting")
+                return
+            waiting[0] -= 1
+            if not waiting[0]:
+                self._start_job(run)
+
+        for command in commands:
+            if not self.send(command, accepted, quiet=True):
+                return
+
+    def _start_job(self, run):
+        if self.gcode_run is not run:
+            return
+        run.timer = None
+        if run.job >= len(run.program.jobs):
+            self._end_gcode(run, "Finished" + (" the test run" if run.test else ""))
+            return
+        run.sent = run.free = run.unanswered = 0
+        run.ended = False
+        if not run.program.jobs[run.job].moves:  # only a pause
+            self._pause_gcode(run)
+            return
+        run.state = "moving"
+        self.send(f"join begin {run.accel:.10g}", lambda m: self._job_started(run, m))
+
+    def _job_started(self, run, m):
+        if self.gcode_run is not run:
+            return
+        if m["type"] != "joined":
+            self._end_gcode(run, f"Stopped: {m.get('message')}")
+            return
+        run.free = m["free_moves"]
+        self._send_moves(run)
+
+    def _send_moves(self, run):
+        if self.gcode_run is not run or run.stopping or run.state != "moving" or run.ended:
+            return
+        while True:
+            more = run.next_line()
+            if not more:
+                break
+            line, count = more
+            if not self.send(line, lambda m, n=count: self._moves_answered(run, n, m), quiet=True):
+                return
+        if run.sent == len(run.program.jobs[run.job].moves):
+            run.ended = True
+            self.send("join end", lambda m: self._job_ended(run, m), quiet=True)
+        self._show_progress(run)
+
+    def _moves_answered(self, run, count, m):
+        if self.gcode_run is not run:
+            return
+        run.unanswered -= count
+        if m["type"] == "joined":
+            run.free = m["free_moves"]
+            self._send_moves(run)
+        elif not run.stopping:
+            self._fail_gcode(run, m)
+
+    def _job_ended(self, run, m):
+        if self.gcode_run is run and m["type"] != "joined" and not run.stopping:
+            self._fail_gcode(run, m)
+
+    def _fail_gcode(self, run, m):
+        run.stopping = True
+        self.log(f"The Pico refused some G-code moves: {m.get('message')}. Stopping.")
+        self.send("stop")
+
+    def _gcode_room(self, m):
+        run = self.gcode_run
+        if run and run.state == "moving" and m.get("joined") and not run.ended:
+            run.free = m["free_moves"]
+            self._send_moves(run)
+
+    def _gcode_finished(self, m):
+        run = self.gcode_run
+        if not run or run.state != "moving":
+            return
+        if m["result"] != "complete" or run.stopping or not run.ended:
+            reason = {"stopped": "Stopped", "complete": "Stopped", "aborted": "Aborted",
+                      "host_timeout": "Stopped: the dashboard was too slow to reply"}.get(
+                          m["result"], f"Stopped: {m['result']}")
+            self._end_gcode(run, reason)
+            return
+        self._pause_gcode(run)
+
+    def _pause_gcode(self, run):
+        seconds = run.program.jobs[run.job].pause
+        run.state = "pausing"
+        run.job += 1
+        self.gcode_progress.configure(text=f"Pausing for {seconds:g} s" if seconds else "")
+        run.timer = self.root.after(round(seconds * 1000), lambda: self._start_job(run))
+
+    def _cancel_gcode(self):
+        run = self.gcode_run
+        if not run:
+            return
+        run.stopping = True  # if it's moving, it ends when the Pico says it has stopped
+        if run.state != "moving":
+            self._end_gcode(run, "Stopped")
+
+    def _end_gcode(self, run, text):
+        if self.gcode_run is not run:
+            return
+        self.gcode_run = None
+        if run.timer:
+            self.root.after_cancel(run.timer)
+        self.log(f"G-code: {text}")
+        self.gcode_progress.configure(text=text)
+        if self.dry_by_us:
+            self.dry_by_us = False
+            self.send("dry off", quiet=True)
+        self.send("status", quiet=True)
+        self._refresh()
+
+    def _show_progress(self, run):
+        jobs = run.program.jobs
+        which = f"Part {run.job + 1} of {len(jobs)}: " if len(jobs) > 1 else ""
+        self.gcode_progress.configure(text=f"{which}sent {run.sent:,} of "
+                                           f"{len(jobs[run.job].moves):,} moves")
 
     # ---- leaving: stop, wait, disable, then close ----
 
@@ -636,6 +1038,8 @@ class App:
             return
         self.shutdown = {"then": then, "started": time.monotonic(), "aborted": False}
         self.move_token = None
+        self.gcode_run = None
+        self._save_config()
         self.connection.configure(text="Stopping the motor and turning the driver off…")
         if self.send("stop") and self.send("status", self._shutdown_status, quiet=True):
             self._refresh()
@@ -645,6 +1049,9 @@ class App:
         if not state:
             return
         if not m.get("moving", True):
+            if self.dry_by_us:
+                self.dry_by_us = False
+                self.send("dry off")
             self.send("disable", self._shutdown_done)
             return
         if not state["aborted"] and time.monotonic() - state["started"] > BRAKE_TIMEOUT:

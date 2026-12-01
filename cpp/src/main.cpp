@@ -110,7 +110,7 @@ const char* set_param(const char* name, const char* text) {
 }
 
 // Joined moves use the accel, limit_us and queue_us settings.
-//   join begin | join end | j STEPS SPEED [STEPS SPEED ...]
+//   join begin [ACCEL] | join end | j STEPS SPEED [STEPS SPEED ...]
 void handle_joined(PioBatchStepper& motor, bool moves) {
     const char* error = nullptr;
     if (moves) {
@@ -129,11 +129,17 @@ void handle_joined(PioBatchStepper& motor, bool moves) {
     } else {
         const char* action = strtok(nullptr, " \t");
         if (action && !strcmp(action, "begin")) {
-            error = motor.begin_joined(params.accel, params.limit_us, queue_us);
+            double accel = params.accel;  // can be given here, without changing the setting
+            const char* text = strtok(nullptr, " \t");
+            if (text && (!parse_number(text, accel) || accel < 1 || accel > 2000000)) {
+                error = "accel range is 1..2000000";
+            } else {
+                error = motor.begin_joined(accel, params.limit_us, queue_us);
+            }
         } else if (action && !strcmp(action, "end")) {
             error = motor.end_joined();
         } else {
-            error = "usage: join begin|end";
+            error = "usage: join begin [ACCEL] | join end";
         }
     }
     if (error) reply(error);

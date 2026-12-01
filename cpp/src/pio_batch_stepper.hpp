@@ -162,7 +162,7 @@ private:
     bool stop_requested_ = false, stall_armed_ = false, drain_check_ = false;
     bool finished_event_ = false, position_certain_ = true;
     int direction_ = 1;
-    int64_t position_ = 0;
+    int64_t position_ = 0, position_before_dry_ = 0;
     uint32_t start_edges_ = 0, emitted_ = 0, planned_packets_ = 0;
     uint64_t start_us_ = 0, elapsed_us_ = 0;
     MoveResult result_ = MoveResult::None;

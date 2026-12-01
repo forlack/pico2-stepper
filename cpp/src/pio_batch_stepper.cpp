@@ -16,6 +16,9 @@ constexpr uint32_t kFastPeriodOverhead = 3;
 constexpr uint32_t kPacketOverhead = 3;  // the same for every program except step_joined
 constexpr uint32_t kJoinedOverhead = 4;
 
+// dashboard.py uses these sizes for its memory estimate.
+static_assert(sizeof(Planner::Mark) == 40 && sizeof(PathPlanner::Mark) == 112);
+
 // The timer and DMA interrupts have equal priority, so they cannot interrupt
 // each other. Code outside them only has to mask interrupts.
 class IrqLock {
@@ -199,8 +202,13 @@ const char* PioBatchStepper::set_dry_run(bool on) {
     IrqLock lock;
     if (moving_) return "moving";
     if (on && enabled_) return "disable the driver first";
-    // Dry-run pulses do not move the motor, so they make the position wrong.
-    if (on != dry_run_) position_certain_ = false;
+    // Dry-run pulses do not move the motor, so go back to the position from before
+    // them. It is still uncertain, because the driver had to be off.
+    if (on != dry_run_) {
+        if (on) position_before_dry_ = position_;
+        else position_ = position_before_dry_;
+        position_certain_ = false;
+    }
     dry_run_ = on;
     return nullptr;
 }

@@ -27,20 +27,61 @@ class FakePico:
                            limit_us=10.0, a2=0)
         self.enabled = self.moving = self.never_stops = False
         self.position, self.target, self.result = 0, 0, "none"
+        # Joined moves. Like the Pico, it refuses a line that doesn't fit in its queue.
+        self.dry = self.joined = self.ended = False
+        self.waiting, self.moved, self.per_status = [], [], 40
+        self.fail_moves_after = self.begin_accel = self.saved_position = None
+        self.refused = 0
         threading.Thread(target=self.run, daemon=True).start()
 
     def out(self, **message):
         os.write(self.master, (json.dumps(message) + "\n").encode())
 
     def state(self, kind):
-        self.out(type=kind, moving=self.moving, enabled=self.enabled, dry=False,
+        self.out(type=kind, moving=self.moving, enabled=self.enabled, dry=self.dry,
+                 joined=self.joined, free_moves=256 - len(self.waiting) if self.joined else 0,
                  position=self.position, position_certain=True,
                  planned_speed=self.params["speed"] if self.moving else 0.0,
                  planned_steps=abs(self.target), emitted_steps=abs(self.target),
                  planned_us=1000000, elapsed_us=1000300,
                  queued_packets=10 if self.moving else 0, result=self.result)
 
+    def work(self):
+        """Carry out some joined moves. Called for each status, so it takes a while."""
+        if not self.joined or (len(self.waiting) < 32 and not self.ended):
+            return
+        for steps, _speed in self.waiting[:self.per_status]:
+            self.position += steps
+        self.moved += self.waiting[:self.per_status]
+        del self.waiting[:self.per_status]
+        if self.ended and not self.waiting:
+            self.finish("complete")
+
+    def handle_joined(self, cmd, args):
+        if cmd == "join" and args[0] == "begin":
+            if self.moving or not (self.enabled or self.dry):
+                return self.out(type="error", message="can't begin")
+            self.joined = self.moving = True
+            self.ended, self.target, self.waiting = False, 0, []
+            self.begin_accel = float(args[1])
+        elif not self.joined or self.ended:
+            return self.out(type="error", message="joined moves are ending")
+        elif cmd == "join":
+            self.ended = True
+        else:
+            moves = [(int(s), float(v)) for s, v in zip(args[::2], args[1::2])]
+            done = len(self.moved) + len(self.waiting)
+            if self.fail_moves_after is not None and done >= self.fail_moves_after:
+                return self.out(type="error", message="bad joined move")
+            if len(moves) > 16 or len(moves) > 256 - len(self.waiting):
+                self.refused += 1
+                return self.out(type="error", message="queue full")
+            self.waiting += moves
+        self.out(type="joined", free_moves=256 - len(self.waiting))
+
     def finish(self, result):
+        self.joined = False
+        self.waiting = []
         if self.moving:
             self.moving, self.result = False, result
             self.position += self.target
@@ -64,7 +105,20 @@ class FakePico:
         self.commands.append(line)
         cmd, *args = line.split()
         if cmd == "status":
-            return self.state("status")
+            self.state("status")
+            return self.work()
+        if cmd in ("j", "join"):
+            return self.handle_joined(cmd, args)
+        if cmd == "dry":
+            if self.moving or (args[0] == "on" and self.enabled):
+                return self.out(type="error", message="not now")
+            if args[0] == "on":
+                self.saved_position = self.position
+            elif self.dry:
+                self.position = self.saved_position
+            self.dry = args[0] == "on"
+        if cmd == "zero":
+            self.position = 0
         if cmd == "set":
             if args[0] == self.reject:
                 return self.out(type="error", message="rejected")
@@ -117,11 +171,202 @@ def close(root, app):
     pump(root, lambda: closed(root), timeout=10)
 
 
+def set_text(app, text):
+    app.gcode_text.delete("1.0", "end")
+    app.gcode_text.insert("1.0", text)
+
+
+def test_gcode():
+    """At 1/4 microstepping and 30 mm per turn, 1 mm is 26.67 microsteps."""
+    result = lambda: app.gcode_result.cget("text")
+    progress = lambda: app.gcode_progress.cget("text")
+    fake = FakePico()
+    root, app = open_app(fake)
+    assert app.microsteps == 4
+
+    # Check works with the driver off, but Run doesn't.
+    assert app.run_button.instate(["disabled"])
+    set_text(app, "G1 X30 F1000\nG0 X0")
+    app.check_gcode()
+    assert "2 moves, 60.0 mm, from X0.000 to X0.000" in result() and "(900 RPM)" not in result()
+    set_text(app, "G1 X3000 F99999")
+    app.check_gcode()
+    assert "450.0 mm/s (900 RPM)" in result() and "1 moves slowed to the max speed (lines 1)" in result()
+    for text, words in (("G0 X1\nG28", "Line 2: G28 needs"), ("G0 X0", "nothing to run"),
+                        ("G28\n" * 30, "and more")):
+        set_text(app, text)
+        assert app.check_gcode() is None and words in result(), result()
+    app.run_gcode()
+    assert not fake.sent("join") and app.gcode_run is None
+
+    # Limits can be changed and are checked and saved. Bad ones aren't saved.
+    assert app.gcode_rates["max_speed"].cget("text") == "900 RPM  (F27,000)"
+    app.gcode_vars["max_speed"].set("100")
+    assert app.gcode_rates["max_speed"].cget("text") == "200 RPM  (F6,000)"
+    set_text(app, "G1 X3000 F99999")
+    app.check_gcode()
+    saved = json.loads(dashboard.CONFIG.read_text())
+    assert saved["gcode"] == dict(max_speed=100, max_accel=600, mm_per_turn=30)
+    assert saved["microsteps"] == 4 and "100.0 mm/s (200 RPM)" in result()
+    for name, value in (("max_speed", "0"), ("max_speed", "nan"), ("max_speed", "abc"),
+                        ("max_speed", "5626"), ("max_accel", "-1"), ("max_accel", "75001"),
+                        ("mm_per_turn", "0"), ("mm_per_turn", "inf"), ("max_accel", "")):
+        old = app.gcode_vars[name].get()
+        app.gcode_vars[name].set(value)
+        assert app.check_gcode() is None, (name, value)
+        app._save_config()
+        assert json.loads(dashboard.CONFIG.read_text()) == saved, (name, value)
+        app.gcode_vars[name].set(old)
+
+    # More moves than fit in the Pico's queue, then a pause, then back.
+    app.enable_button.invoke()
+    pump(root, lambda: app.run_button.instate(["!disabled"]))
+    fake.position = 80
+    out = "".join(f"G1 X{3 + i * 0.1:.1f}\n" for i in range(1, 1501))
+    set_text(app, "G1 F3000 X3\n" + out + "G4 P300\nG0 X3")
+    accel = fake.params["accel"]
+    app.run_button.invoke()
+    assert app.run_button.instate(["disabled"]) and app.forward.instate(["disabled"])
+    pump(root, lambda: "Pausing for 0.3 s" in progress(), timeout=20)
+    assert not fake.moving and fake.position == 80 + 4000 and len(fake.sent("join")) == 2
+    pump(root, lambda: progress() == "Finished")
+    assert fake.position == 80 and not fake.refused and len(fake.sent("join")) == 4
+    assert sum(steps for steps, _ in fake.moved) == 0 and len(fake.moved) == 1501
+    assert abs(fake.moved[0][1] - 50 * 800 / 30) < 0.01  # F3000 is 50 mm/s
+    assert abs(fake.moved[-1][1] - 50 * 800 / 30) < 0.01  # G0 keeps using F3000
+    assert abs(fake.begin_accel - 16000) < 0.01 and fake.params["accel"] == accel
+    assert all(len(c) <= 95 for c in fake.commands)
+
+    # Run just after Zero position uses the new position.
+    fake.position = 5000
+    set_text(app, "G0 X30")
+    pump(root, lambda: app.status["position"] == 5000)
+    app.zero_button.invoke()
+    app.run_button.invoke()
+    pump(root, lambda: progress() == "Finished" and app.gcode_run is None and fake.position)
+    assert fake.position == 800, fake.position
+
+    # Stop and Abort while moving, pausing, and before it starts.
+    long = "G91\n" + "G0 X1\n" * 3000
+    for action, word in ((app.stop, "Stopped"), (app.abort, "Aborted")):
+        set_text(app, long)
+        app.run_button.invoke()
+        pump(root, lambda: len(fake.moved) > 2000 or "sent 5" in progress())
+        action()
+        pump(root, lambda: app.gcode_run is None)
+        assert progress() == word and not fake.moving, progress()
+        sent = len(fake.sent("j"))
+        end = time.monotonic() + 0.3
+        pump(root, lambda: time.monotonic() > end)
+        assert len(fake.sent("j")) == sent, "moves were sent after " + word
+        begins = len(fake.sent("join"))
+        set_text(app, "G4 S5\nG91\nG0 X5")
+        pump(root, lambda: app.run_button.instate(["!disabled"]))
+        app.run_button.invoke()
+        pump(root, lambda: "Pausing" in progress())
+        action()
+        assert app.gcode_run is None and progress() == "Stopped"
+        set_text(app, "G91\nG0 X5")
+        pump(root, lambda: app.run_button.instate(["!disabled"]))
+        app.run_button.invoke()
+        action()
+        end = time.monotonic() + 0.3
+        pump(root, lambda: time.monotonic() > end)
+        assert len(fake.sent("join")) == begins and not fake.moving
+
+    # A refused setting, or moves refused partway.
+    set_text(app, long)
+    fake.reject = "limit_us"
+    pump(root, lambda: app.run_button.instate(["!disabled"]))
+    begins = len(fake.sent("join"))
+    app.run_button.invoke()
+    pump(root, lambda: "refused a setting" in progress())
+    fake.reject = None
+    assert len(fake.sent("join")) == begins
+    fake.moved, fake.fail_moves_after = [], 600
+    pump(root, lambda: app.run_button.instate(["!disabled"]))
+    app.run_button.invoke()
+    pump(root, lambda: app.gcode_run is None and app.status["result"] == "stopped")
+    fake.fail_moves_after = None
+    log = app.log_box.get("1.0", "end")
+    assert log.count("refused some G-code moves") == 1 and not fake.moving and not fake.refused
+
+    # It stops by itself if the Pico reports a problem.
+    pump(root, lambda: app.run_button.instate(["!disabled"]))
+    app.run_button.invoke()
+    pump(root, lambda: fake.moving)
+    fake.finish("underrun")
+    pump(root, lambda: "underrun" in progress() and app.gcode_run is None)
+
+    # Closing while it runs stops, then turns the driver off.
+    pump(root, lambda: app.run_button.instate(["!disabled"]))
+    app.run_button.invoke()
+    pump(root, lambda: fake.moving)
+    close(root, app)
+    actions = [c for c in fake.commands if c in ("stop", "abort", "disable")]
+    assert actions[-2:] == ["stop", "disable"] and not fake.enabled and not fake.moving
+
+    # A test run never turns the driver on, and puts the position back.
+    fake = FakePico()
+    fake.position = 400
+    root, app = open_app(fake)
+    assert app.gcode_vars["max_speed"].get() == "100"  # saved earlier
+    set_text(app, "G91\n" + "G0 X1\n" * 300)
+    app.test_run.set(True)
+    app._refresh()
+    app.run_button.invoke()
+    pump(root, lambda: fake.dry and fake.moving)
+    assert app.enable_button.instate(["disabled"])
+    pump(root, lambda: progress() == "Finished the test run" and not fake.dry)
+    pump(root, lambda: app.status["position"] == 400 and not app.status["dry"])
+    assert len(fake.moved) == 300 and not fake.sent("enable")
+    app.enable_button.invoke()  # with the driver on, only a real run is allowed
+    pump(root, lambda: app.status["enabled"] and app.run_button.instate(["disabled"]))
+    app.disable_button.invoke()
+    pump(root, lambda: app.run_button.instate(["!disabled"]))
+    app.run_button.invoke()
+    pump(root, lambda: fake.dry and fake.moving)
+    close(root, app)
+    assert not fake.dry and not fake.enabled and not fake.moving
+
+    # Losing the Pico ends the run.
+    fake = FakePico()
+    root, app = open_app(fake)
+    app.enable_button.invoke()
+    set_text(app, long)
+    pump(root, lambda: app.run_button.instate(["!disabled"]))
+    app.run_button.invoke()
+    pump(root, lambda: fake.moving)
+    fake.silent = True
+    pump(root, lambda: app.link is None, timeout=6)
+    assert app.gcode_run is None and "lost connection" in progress()
+
+    # Opening a file, and X only.
+    path = dashboard.CONFIG.parent / "test.gcode"
+    path.write_text("G10 L20 P0 X0 Y0\nG1 X30 Y5 F1000\nM84\n")
+    app.load_gcode(path)
+    assert "Line 1: Y isn't supported" in result()
+    app.x_only.set(True)
+    app.check_gcode()
+    assert "1 moves, 30.0 mm" in result() and "skipped parts of 3 lines" in result()
+    app.load_gcode(path.parent / "missing.gcode")
+    assert "Can't open" in app.log_box.get("1.0", "end")
+    close(root, app)
+    dashboard.CONFIG.write_text('{"gcode": {"max_speed": "x", "max_accel": -1, "mm_per_turn": true}}')
+    root, app = open_app(FakePico())
+    assert [v.get() for v in app.gcode_vars.values()] == ["450", "600", "30"]
+    close(root, app)
+    dashboard.CONFIG.unlink()
+
+
 def main():
     warnings = []
     folder = tempfile.TemporaryDirectory()
     dashboard.CONFIG = Path(folder.name) / "new" / "settings.json"  # not the real one
     dashboard.messagebox.showwarning = lambda *args: warnings.append(args)
+
+    test_gcode()
+    warnings.clear()  # it tests losing the connection
 
     # Batch counts from the C++ planner for the original 25,600-step move.
     original = dict(speed=6000, accel=8000, start=80, queue_us=20000, limit_us=10, a2=0)
