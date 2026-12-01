@@ -7,7 +7,7 @@ Tested with Klipper commit `e6c3e65fd583f2759f60dbec20a559e45d08fbd3`. Run these
     for f in stepcompress.c stepcompress.h compiler.h pyhelper.h serialqueue.h list.h msgblock.h; do
       curl -fsSL https://raw.githubusercontent.com/Klipper3d/klipper/$SHA/klippy/chelper/$f -o "$K/$f"
     done
-    g++ -std=c++17 -O2 -I. motion_compare.cpp motion.cpp -o "$OUT/compare"
+    g++ -std=c++17 -O2 -I. -I../motion motion_compare.cpp motion.cpp ../motion/*.cpp -o "$OUT/compare"
     mkdir "$OUT/steps" && "$OUT/compare" "$OUT/steps"     # D's packet counts, and step times
     gcc -O2 -w -ffunction-sections -fdata-sections -I"$K" tools/klipper_ref/ref.c \
       -o "$OUT/ref" -lm -Wl,--gc-sections -Wl,--unresolved-symbols=ignore-all

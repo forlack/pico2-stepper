@@ -1,0 +1,45 @@
+#pragma once
+// A2 packing, shared by the motor firmware and the benchmark.
+#include <cstdint>
+
+#include "path.hpp"
+
+// A: evenly spaced steps. The first comes one period (plus overhead) after the last step.
+struct LinearPacket { uint32_t count, period; int dir; };
+
+// A2: evenly spaced steps that can cross from one move into the next. Each packet
+// covers as many steps as it can while every step stays within the timing limit.
+// Source is anything with bool next(Span&): MotionSource, or a queue filled by it.
+class A2Packer {
+public:
+    static constexpr uint32_t kMaxSpans = 128;  // most new spans in one packet
+    // A packet can take one more span at the start, and one that doesn't fit.
+    static constexpr uint32_t kSpansNeeded = kMaxSpans + 2;
+    static_assert(kSpansNeeded < SpanQueue::kSize / 2);
+
+    void begin(const MotionConfig& config, uint32_t packet_overhead);
+    template <class Source> bool next(Source& source, LinearPacket& out);
+
+    int64_t when() const { return when_; }   // scheduled time of the newest step
+    uint32_t late() const { return late_; }  // steps delayed to keep min_gap
+
+private:
+    template <class Source> bool load(Source& source) {
+        if (index_ < span_.count) return true;
+        index_ = 0;
+        have_next_time_ = false;
+        if (source.next(span_)) return true;
+        span_.count = 0;
+        return false;
+    }
+    int64_t next_time();  // time of the next step, worked out only once
+    void advance(uint32_t n) { index_ += n; have_next_time_ = false; }
+    int32_t error_limit(int32_t gap) const;
+    void catch_up(LinearPacket& out);
+
+    Span span_{};
+    uint32_t index_ = 0, guess_ = 1, late_ = 0, overhead_ = 0, max_count_ = 512;
+    int32_t limit_ = 0, min_period_ = 0, longest_ = 0;
+    int64_t next_time_ = 0, when_ = 0;
+    bool half_gap_limit_ = true, have_next_time_ = false;
+};
