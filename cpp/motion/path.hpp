@@ -81,6 +81,18 @@ struct PlannedMove {
 constexpr int kTimeBits = 6, kPositionBits = 31;
 constexpr double kTimeUnit = 1 << kTimeBits;
 
+// Adds a move of d microsteps to a position. It splits d into whole and fractional
+// parts, so the conversion is quick and exact enough.
+inline int64_t add_distance(int64_t x, float d) {
+    constexpr int64_t kOne = int64_t(1) << kPositionBits;
+    const int32_t whole = static_cast<int32_t>(d);
+    return x + whole * kOne + static_cast<int32_t>((d - static_cast<float>(whole)) * float(kOne));
+}
+// A step happens halfway between two microstep positions.
+inline int64_t nearest_step(int64_t x) {
+    return (x + (int64_t(1) << (kPositionBits - 1))) >> kPositionBits;
+}
+
 // Turns planned moves into spans of steps for one axis.
 class AxisSteps {
 public:
@@ -117,6 +129,13 @@ private:
 
 // How long a planned move takes, rounded the same way as in AxisSteps.
 int64_t move_duration(const PlannedMove& move, const PathConstants& constants);
+
+// Where a planned move has got to after `time` (in units of 1/64 cycle).
+struct PathState {
+    double distance, speed2;
+    int phase;  // 0 = speeding up, 1 = constant speed, 2 = slowing down
+};
+PathState path_state(const PlannedMove& move, const PathConstants& constants, int64_t time);
 
 template <int N> struct PathMove { float d[N]; float speed; };  // microsteps, microsteps/s
 template <int N> struct MoveType { using type = PathMove<N>; };

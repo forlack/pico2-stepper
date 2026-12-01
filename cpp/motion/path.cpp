@@ -102,6 +102,30 @@ int64_t move_duration(const PlannedMove& m, const PathConstants& k) {
     return total;
 }
 
+PathState path_state(const PlannedMove& m, const PathConstants& k, int64_t time) {
+    struct Phase { double v0, v1, accel, length, duration; } phases[3];
+    int first = m.first_phase, last = m.last_phase;
+    if (m.is_short) {
+        for (int i = first; i <= last; ++i) {
+            const ShortPhase& p = m.phases[i];
+            phases[i] = {p.v0, p.v1, i == 0 ? k.accel : i == 2 ? -k.accel : 0, p.length, p.duration};
+        }
+    } else {
+        plan_long_phases(m, k.accel, phases, first, last);
+    }
+    double distance = 0, t = static_cast<double>(time) / kTimeUnit;
+    for (int i = first; i <= last; ++i) {
+        const Phase& p = phases[i];
+        if (t <= p.duration) {
+            const double v = std::max(0.0, p.v0 + p.accel * t);
+            return {distance + (p.v0 + v) / 2 * t, v * v, i};
+        }
+        t -= p.duration;
+        distance += p.length;
+    }
+    return {m.length, m.end2, last};
+}
+
 void AxisSteps::reset(const PathConstants& constants) {
     constants_ = constants;
     time_ = 0;
@@ -126,13 +150,9 @@ void AxisSteps::start(const PlannedMove& move, float d, int64_t start, uint32_t 
         plan_long_phases(move, constants_.accel, phases_, phase_, last_phase_);
     }
 
-    // A step happens halfway between two microstep positions. Split d into whole
-    // and fractional parts, so converting it to fixed point is quick and exact enough.
     constexpr int64_t kOne = int64_t(1) << kPositionBits;
-    const int32_t whole = static_cast<int32_t>(d);
-    const int64_t end_x = x_ + whole * kOne +
-                          static_cast<int32_t>((d - static_cast<float>(whole)) * float(kOne));
-    const int64_t to = (end_x + kOne / 2) >> kPositionBits;
+    const int64_t end_x = add_distance(x_, d);
+    const int64_t to = nearest_step(end_x);
     const int32_t steps = static_cast<int32_t>(to - position_);
     steps_ = static_cast<uint32_t>(steps < 0 ? -steps : steps);
     used_ = std::min(skip, steps_);

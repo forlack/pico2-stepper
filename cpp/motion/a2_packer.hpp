@@ -51,6 +51,17 @@ public:
     void rewind(const Mark& mark);
     bool empty() const { return index_ >= span_.count; }  // needs another span
 
+    // For several axes, where an axis can have nothing to do for a while.
+    template <class Source> bool load_step(Source& source) { return load(source); }
+    int64_t step_time() { return next_time(); }  // ideal time of the next step. Not if empty()
+    uint32_t index() const { return index_; }    // steps already used from the newest span
+    // Output does nothing for `cycles`, plus the usual packet overhead.
+    void wait(uint32_t cycles) { when_ = last_ideal_ = when_ + overhead_ + cycles; }
+    // Takes back packets, and drops the span. Unlike rewind(), the same steps can come
+    // again from a source that has been moved back to match.
+    void restore(int64_t when, int64_t last_ideal, uint32_t late);
+    int64_t last_ideal() const { return last_ideal_; }
+
     int64_t when() const { return when_; }   // scheduled time of the newest step
     uint32_t late() const { return late_; }  // steps delayed to keep min_gap
 
