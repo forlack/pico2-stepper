@@ -59,7 +59,7 @@ public:
     // Runs moves[0..count) in a loop until `total` moves have been planned.
     void begin(const Move* moves, uint32_t count, uint32_t total, const MotionConfig& config);
     bool next(Span& out);
-    double end_time() const { return time_; }
+    double end_time() const { return static_cast<double>(time_) / kTimeUnit; }
     uint32_t moves_done() const { return done_; }
 
 private:
@@ -70,20 +70,37 @@ private:
     Block& block(uint32_t i) { return blocks_[(first_ + i) % kWindow]; }
     void refill();
     bool start_block();
-    template <class T> void plan_phases(const Block& b, T entry2, T end2);
+    bool plan_short(const Block& b, float end2);  // false if a phase lasts too long
+    void plan_long(const Block& b, double entry2, double end2);
+    bool next_short(Span& out);
+    bool next_long(Span& out);
 
     const Move* moves_ = nullptr;
     uint32_t count_ = 0, total_ = 0, loaded_ = 0, done_ = 0;
-    double accel_ = 0, corner_ = 0, clock_ = 0;
+    double accel_ = 0, clock_ = 0;
+    float accel_f_ = 0, accel2_f_ = 0, half_inverse_ = 0, corner_ = 0;
     Block blocks_[kWindow];
     uint32_t first_ = 0, size_ = 0, ready_ = 0;
     bool have_previous_ = false;
     float prev_ux_ = 0, prev_uy_ = 0, prev_speed2_ = 0;
     float entry2_ = 0;  // fixed speed at the start of the next block
-    double time_ = 0, x_ = 0, position_ = 0;
 
+    // Fixed point. Whole numbers are fast, and their rounding errors stay tiny.
+    static constexpr int kTimeBits = 6, kPositionBits = 31;
+    static constexpr double kTimeUnit = 1 << kTimeBits;
+    // Limits for float math: 100 ms, so a phase's time still fits in 32 bits.
+    static constexpr float kShortLength = 256, kShortTime = 1.5e7f;
+    int64_t time_ = 0;      // cycles
+    int64_t x_ = 0;         // microsteps
+    int64_t position_ = 0;  // whole microsteps
+
+    // Short moves use floats, and long ones use doubles. Both have three phases:
+    // speeding up, constant speed and slowing down.
+    struct ShortPhase { float v0, v1, length, duration; } short_phases_[3];
     struct Phase { double v0, v1, accel, length, duration; } phases_[3];
+    bool short_ = false;
     int phase_ = 3, last_phase_ = 2;
+    float phase_start_f_ = 0, s_first_f_ = 0, ds_f_ = 0, per_step_ = 0;  // per_step_ = 1 / ds
     double phase_start_ = 0, s_first_ = 0, ds_ = 0;
     uint32_t steps_ = 0, used_ = 0;
     int dir_ = 1;
