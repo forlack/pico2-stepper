@@ -428,6 +428,68 @@ def steponly(pico, _args):
         pico.ask("setup 450 900 512 1 4096", "ok")
 
 
+def gcode_run(pico, mode, moves, base_s, scale, seconds):
+    """Runs the same path `scale` times faster: speed and corner speed times `scale`,
+    and acceleration times its square. base_s is how long the moves take at 1x."""
+    period = CLOCK / (max(m[2] for m in moves) * scale)  # cycles per step, going straight along X
+    high = int(max(2, min(450, period // 4)))
+    pico.ask(f"setup {high} {int(max(high + 4, min(900, period * 3 // 4)))} 1024 1 4096", "ok")
+    pico.config(accel=ACCEL * scale ** 2, corner=CORNER * scale, tolerance=QUICK_US)
+    pico.load([(x, y, speed * scale) for x, y, speed in moves])
+    r = pico.run(mode, max(1, round(len(moves) * seconds * scale / base_s)), 0.05)
+    # It can end before the planned time if the last moves don't move X.
+    extra = r["elapsed_s"] - r["planned_s"]
+    r["extra_ms"] = round(extra * 1000, 3)
+    r["good"] = (r["good"] and -0.02 <= extra <= 0.003
+                 and r["delayed_steps"] <= 0.0001 * r["steps"])
+    print(f"  {mode:>3} {scale:7.1f}x {r['moves_per_s']:9,.0f} moves/s {r['steps_per_s']:9,.0f} steps/s  "
+          f"min buffer {r['min_buffer_us'] / 1000:6.2f} ms, worst error {r['packing_max_us']:5.2f} us  "
+          f"{'PASS' if r['good'] else 'FAIL ' + r['result']} (end {r['extra_ms']:+.2f} ms, "
+          f"{r['delayed_steps']} delayed)", flush=True)
+    return dict(scale=scale, **r)
+
+
+def gcode_top_speed(pico, rows, modes, moves):
+    print("G-CODE TOP SPEED (the same path, run faster)")
+    pico.ask("setup 450 900 1024 1 4096", "ok")
+    pico.config(tolerance=QUICK_US)
+    pico.load(moves)
+    base_s = pico.run("A", len(moves), 0.001)["planned_s"]
+    for mode in modes:
+        def attempt(scale, seconds, phase):
+            r = gcode_run(pico, mode, moves, base_s, scale, seconds)
+            rows.append(dict(test="gcode_top_speed", phase=phase, tolerance=QUICK_US, **r))
+            return r["good"]
+
+        good = bad = None
+        scale = 40.0
+        for _ in range(16):
+            if attempt(scale, 0.5, "search"):
+                good = scale
+                if bad:
+                    break
+                scale *= 1.25
+            else:
+                bad = scale
+                if good:
+                    break
+                scale /= 1.25
+        while good and bad and bad / good > 1.04:
+            middle = math.sqrt(good * bad)
+            if attempt(middle, 0.5, "search"):
+                good = middle
+            else:
+                bad = middle
+        for _ in range(8):
+            if not good or all(attempt(good, 1.5, "confirm") for _ in range(2)):
+                break
+            good /= 1.04
+        else:
+            good = None
+        print(f"--> {mode}, G-code: " + (f"{good:.1f}x = {len(moves) * good / base_s:,.0f} moves/s"
+              f"{'' if bad else ' (top of search)'}" if good else "none passed"), flush=True)
+
+
 QUICK_MODES = "A,A2,A+,A2+"
 QUICK_US = 10
 
@@ -526,6 +588,8 @@ def quick(pico, args):
                 print(f"--> {mode}, {name}: "
                       + (f"{CLOCK / good:,.0f} steps/s ({good} cycles){moves}" if good
                          else "none passed"), flush=True)
+        if args.gcode:
+            gcode_top_speed(pico, rows, modes, read_gcode(args.gcode, 100))
     finally:
         pico.ask("setup 450 900 512 1 4096", "ok")
         save(args.out, rows)

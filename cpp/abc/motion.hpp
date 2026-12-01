@@ -13,7 +13,7 @@ struct MotionConfig {
     double tolerance = 300;       // largest timing error from packing, in cycles
     double min_gap = 900;         // shortest time between steps, in cycles
     uint32_t max_count = 512;     // most steps in one packet
-    double max_packet_time = 1.5e6;  // A2: do not extend a packet past this (10 ms)
+    double max_packet_time = 450e3;  // A2: do not extend a packet past this (3 ms, as in the motor firmware)
     bool half_gap_limit = true;   // also keep errors under half the step spacing
 };
 
@@ -34,15 +34,16 @@ struct Span {
         struct {
             double from;           // time at the start, or at the end when slowing down
             float sign, v, v2, a2, first, spacing;
+            int64_t from_cycles;   // `from` as a whole number, for A2
         };
     };
 
-    double time(uint32_t i) const {
-        if (!fast) return exact_time(i);
+    double time(uint32_t i) const { return fast ? from + offset(i) : exact_time(i); }
+    float offset(uint32_t i) const {  // fast version only: time since `from`
         const float s = first + static_cast<float>(i) * spacing;
-        if (step_time > 0) return from + s;  // already in cycles
-        if (s <= 0) return from;
-        return from + sign * (2 * s / (v + __builtin_sqrtf(v2 + a2 * s)));
+        if (step_time > 0) return s;  // already in cycles
+        if (s <= 0) return 0;
+        return sign * (2 * s / (v + __builtin_sqrtf(v2 + a2 * s)));
     }
     double exact_time(uint32_t i) const;
 };
@@ -175,7 +176,7 @@ private:
     bool load();
     uint32_t first_guess() const;
     void catch_up(LinearPacket& out);
-    double next_time();              // time of the next step, worked out only once
+    int64_t next_time();             // A2: time of the next step, worked out only once
     void advance(uint32_t n) { index_ += n; have_next_time_ = false; }
     int32_t error_limit(int32_t gap) const;
     void load_times();
@@ -193,7 +194,8 @@ private:
     uint32_t index_ = 0, guess_ = 1, clamped_ = 0, overhead_ = 0, max_count_ = 512;
     bool half_gap_limit_ = true;
     double tolerance_ = 0, min_gap_ = 0, last_ = 0, max_packet_time_ = 0;
-    double next_time_ = 0;
+    int64_t next_time_ = 0, when_ = 0;  // A2: whole cycles. when_ is the same as last_
+    int32_t limit_ = 0, min_period_ = 0, longest_ = 0;
     bool any_ = false, have_next_time_ = false;
 
     // D: times (low 32 bits of the cycle count), all in one direction.

@@ -186,45 +186,46 @@ void MergedPacker::next(Packet& out) {
             continue;
         }
 
-        // Speeding up or slowing down: add pieces short enough to be nearly straight.
+        // Speeding up or slowing down. If the next step can't join, nothing longer can.
+        Periods with_first = periods;
+        if (!with_first.add(n + 1, first, error_limit(first - previous))) break;
+
+        // Add pieces short enough to be nearly straight.
         uint32_t m = std::min(piece, most);
-        bool good = false;
-        for (;;) {
-            int32_t last = first, bend = 0;
-            bool fits = true;
-            if (m > 1) {
-                const double end = step_time(index_ + m - 1) - base;
-                fits = end <= longest;
-                if (fits) {
-                    last = static_cast<int32_t>(end);
+        int32_t last = first;
+        while (m > 1) {
+            const double end = step_time(index_ + m - 1) - base;
+            if (end <= longest) {
+                last = static_cast<int32_t>(end);
+                int32_t bend = 0;
+                if (m > 2) {
                     const uint32_t mid = (m - 1) / 2;
                     const int32_t straight =
                         first + static_cast<int32_t>(int64_t(last - first) * mid / (m - 1));
-                    const int32_t at = static_cast<int32_t>(step_time(index_ + mid) - base);
-                    bend = m > 2 ? std::abs(at - straight) : 0;
-                    fits = bend * 4 <= limit_;
+                    bend = std::abs(static_cast<int32_t>(step_time(index_ + mid) - base) - straight);
+                }
+                if (bend * 4 <= limit_) {
+                    // The bend is close to its largest near the middle, so add a margin.
+                    const int32_t gap = (last - first) / static_cast<int32_t>(m - 1);
+                    const int32_t limit = error_limit(gap) - bend - bend / 4 - (bend ? 2 : 0);
+                    Periods trial = periods;
+                    if (trial.add(n + 1, first, limit) && trial.add(n + m, last, limit)) {
+                        periods = trial;
+                        break;
+                    }
                 }
             }
-            if (fits) {
-                const int32_t gap = m > 1 ? (last - first) / static_cast<int32_t>(m - 1)
-                                          : first - previous;
-                // The bend is close to its largest near the middle, so add a margin.
-                const int32_t limit = error_limit(gap) - bend - bend / 4 - (bend ? 2 : 0);
-                Periods trial = periods;
-                if (trial.add(n + 1, first, limit) && (m == 1 || trial.add(n + m, last, limit))) {
-                    periods = trial;
-                    previous = last;
-                    good = true;
-                    break;
-                }
-            }
-            if (m == 1) break;
             m /= 2;
             shrinking = true;
             // Do not spend time chasing a few more steps for a long packet.
-            if (m * 8 < n) break;
+            if (m * 8 < n) m = 0;
         }
-        if (!good) break;
+        if (m == 0) break;
+        if (m == 1) {
+            periods = with_first;
+            last = first;
+        }
+        previous = last;
         n += m;
         index_ += m;
         largest = std::max(largest, m);

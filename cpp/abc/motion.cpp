@@ -154,6 +154,7 @@ bool MotionSource::next(Span& out) {
                 if (out.fast) {
                     const bool slowing = p.accel < 0;
                     out.from = slowing ? time_ + p.duration : time_;
+                    out.from_cycles = static_cast<int64_t>(out.from);
                     out.sign = slowing ? -1.0f : 1.0f;
                     out.v = static_cast<float>(slowing ? p.v1 : p.v0);
                     out.v2 = out.v * out.v;
@@ -226,6 +227,10 @@ void Packer::reset(const MotionConfig& c, uint32_t packet_overhead) {
     half_gap_limit_ = c.half_gap_limit;
     last_ = 0;
     max_packet_time_ = c.max_packet_time;
+    limit_ = static_cast<int32_t>(tolerance_);
+    min_period_ = static_cast<int32_t>(min_gap_);
+    longest_ = static_cast<int32_t>(std::min<double>(max_packet_time_, 1 << 28));
+    when_ = 0;
     any_ = have_next_time_ = false;
     times_start_ = times_count_ = 0;
 }
@@ -337,17 +342,17 @@ bool Packer::next_quad(QuadPacket& out) {
     }
 }
 
-double Packer::next_time() {
+int64_t Packer::next_time() {
     if (!have_next_time_) {
-        next_time_ = span_.time(index_);
+        next_time_ = span_.fast ? span_.from_cycles + static_cast<int32_t>(span_.offset(index_))
+                                : static_cast<int64_t>(span_.time(index_));
         have_next_time_ = true;
     }
     return next_time_;
 }
 
 int32_t Packer::error_limit(int32_t gap) const {
-    const int32_t most = static_cast<int32_t>(tolerance_);
-    return half_gap_limit_ ? std::min(most, gap / 2) : most;
+    return half_gap_limit_ ? std::min(limit_, gap / 2) : limit_;
 }
 
 namespace {
@@ -372,17 +377,24 @@ struct Periods {
 bool Packer::next_merged(LinearPacket& out) {
     if (!load()) return false;
     const int dir = span_.dir;
-    const double base = last_ + overhead_;  // all times below are relative to this
-    const double wait = next_time() - base;
+    // Whole cycles. Times below are relative to this, so 32 bits are enough.
+    const int64_t base = when_ + overhead_;
+    const int64_t wait = next_time() - base;
     if (wait > (1 << 28)) {  // a very long wait gets its own packet
-        out = {1, static_cast<uint32_t>(std::min(wait, 4e9)), dir};
-        last_ = base + out.period;
+        out = {1, static_cast<uint32_t>(std::min<int64_t>(wait, 4000000000)), dir};
+        when_ = base + out.period;
+        last_ = static_cast<double>(when_);
         advance(1);
         return true;
     }
+    int32_t origin = 0;  // start of a fast span
+    const auto time_of = [&](uint32_t i) {
+        return span_.fast ? origin + static_cast<int32_t>(span_.offset(i))
+                          : static_cast<int32_t>(static_cast<int64_t>(span_.time(i)) - base);
+    };
 
-    const int32_t longest = static_cast<int32_t>(std::min<double>(max_packet_time_, 1 << 28));
-    Periods periods{static_cast<int32_t>(min_gap_), 1 << 29};
+    const int32_t longest = longest_;
+    Periods periods{min_period_, 1 << 29};
     int32_t previous = -static_cast<int32_t>(overhead_);
     uint32_t n = 0, piece = std::max<uint32_t>(1, guess_), largest = 1, spans = 0;
     bool shrinking = false;
@@ -392,9 +404,10 @@ bool Packer::next_merged(LinearPacket& out) {
         // The limit on spans means a packet never depends on how many are queued.
         if (index_ >= span_.count && ++spans > kMaxSpans) break;
         if (!load() || span_.dir != dir) break;
-        const double start = next_time() - base;
+        const int64_t start = next_time() - base;
         if (n && start > longest) break;
         const int32_t first = static_cast<int32_t>(start);
+        if (span_.fast) origin = static_cast<int32_t>(span_.from_cycles - base);
         const uint32_t most = std::min(span_.count - index_, max_count_ - n);
 
         if (span_.step_time > 0) {
@@ -423,10 +436,8 @@ bool Packer::next_merged(LinearPacket& out) {
                 }
                 // Rounding to a whole period can make it slightly shorter.
                 for (; m > 1; m -= 1 + m / 16) {
-                    last = static_cast<int32_t>(start + double(gap) * (m - 1));
-                    if (span_.fast ? periods.add(n + m, last, limit)
-                                   : periods.add(n + m, last = static_cast<int32_t>(
-                                         span_.time(index_ + m - 1) - base), limit)) break;
+                    last = time_of(index_ + m - 1);
+                    if (periods.add(n + m, last, limit)) break;
                 }
                 if (m <= 1) {
                     m = 1;
@@ -450,17 +461,17 @@ bool Packer::next_merged(LinearPacket& out) {
         uint32_t m = std::min(piece, most);
         int32_t last = first;
         while (m > 1) {
-            last = static_cast<int32_t>(span_.time(index_ + m - 1) - base);
+            last = time_of(index_ + m - 1);
             if (last <= longest) {
                 int32_t bend = 0;
                 if (m > 2) {
                     const int32_t mid = static_cast<int32_t>(m - 1) / 2;
                     const int32_t straight = first + static_cast<int32_t>(
                         int64_t(last - first) * mid / static_cast<int32_t>(m - 1));
-                    const int32_t at = static_cast<int32_t>(span_.time(index_ + mid) - base);
+                    const int32_t at = time_of(index_ + mid);
                     bend = at > straight ? at - straight : straight - at;
                 }
-                if (bend * 4 <= static_cast<int32_t>(tolerance_)) {
+                if (bend * 4 <= limit_) {
                     // The bend is close to its largest near the middle, so add a margin.
                     const int32_t gap = (last - first) / static_cast<int32_t>(m - 1);
                     const int32_t limit = error_limit(gap) - bend - bend / 4 - (bend ? 2 : 0);
@@ -490,6 +501,7 @@ bool Packer::next_merged(LinearPacket& out) {
 
     if (n == 0) {
         catch_up(out);
+        when_ = static_cast<int64_t>(last_);
         return true;
     }
     // End as close to the last step as possible, so errors do not carry over.
@@ -497,7 +509,8 @@ bool Packer::next_merged(LinearPacket& out) {
     const int32_t period = std::min(std::max((previous + count / 2) / count, periods.low),
                                     periods.high);
     out = {n, static_cast<uint32_t>(period), dir};
-    last_ = base + double(period) * count;
+    when_ = base + int64_t(period) * count;
+    last_ = static_cast<double>(when_);
     guess_ = std::min(largest, max_count_);
     return true;
 }
