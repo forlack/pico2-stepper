@@ -23,7 +23,8 @@ class FakePico:
         self.slave, self.port = slave, os.ttyname(slave)
         self.leftover = leftover  # half-typed command from another program
         self.commands, self.silent, self.reject = [], False, None
-        self.params = dict(speed=800.0, accel=1600.0, start=80.0, batch_us=2000, queue_us=20000)
+        self.params = dict(speed=800.0, accel=1600.0, start=80.0, batch_us=2000, queue_us=20000,
+                           limit_us=10.0, a2=0)
         self.enabled = self.moving = self.never_stops = False
         self.position, self.target, self.result = 0, 0, "none"
         threading.Thread(target=self.run, daemon=True).start()
@@ -123,11 +124,17 @@ def main():
     dashboard.messagebox.showwarning = lambda *args: warnings.append(args)
 
     # Batch counts from the C++ planner for the original 25,600-step move.
-    original = dict(speed=6000, accel=8000, start=80, queue_us=20000)
+    original = dict(speed=6000, accel=8000, start=80, queue_us=20000, limit_us=10, a2=0)
     for batch_us, actual in ((2000, 2483), (20000, 250), (83000, 61), (100000, 51)):
         batches, seconds, queued = dashboard.estimate_move(25600, {**original, "batch_us": batch_us})
         assert abs(batches - actual) <= 2 and abs(seconds - 4.9968) < 0.001
         assert queued == (10 if batch_us == 2000 else 4)
+    # A2 counts come from the C++ planner too. The estimate can be up to 10% high.
+    for steps, speed, accel, limit_us, actual in (
+            (25600, 6000, 8000, 2, 928), (25600, 6000, 8000, 10, 627),
+            (100000, 50000, 100000, 2, 684), (300000, 150000, 2000000, 25, 289)):
+        values = dict(original, speed=speed, accel=accel, batch_us=2000, limit_us=limit_us, a2=1)
+        assert actual <= dashboard.estimate_move(steps, values)[0] <= actual * 1.11, values
     fast = dict(original, speed=150000, accel=2000000, batch_us=500, queue_us=100000)
     assert dashboard.estimate_move(1000000, fast)[2] == 128  # never more than the ring
     assert dashboard.estimate_move(1, {**original, "batch_us": 2000})[::2] == (1, 1)
@@ -148,7 +155,8 @@ def main():
     pump(root, lambda: app.status["moving"])
     assert fake.sent("move") == ["move 2000"] and fake.params["speed"] == 1200
     assert len([c for c in fake.commands[:fake.commands.index("move 2000")]
-                if c.startswith("set ")]) == 5
+                if c.startswith("set ")]) == 7
+    assert fake.params["a2"] == 0
     assert app.forward.instate(["disabled"]) and app.disable_button.instate(["disabled"])
     pump(root, lambda: "10 of 128 batches" in app.queue_label.cget("text")
          and "80 of 1,024 bytes" in app.queue_label.cget("text"))
@@ -163,11 +171,21 @@ def main():
         subprocess.run(["import", "-window", str(root.winfo_id()), sys.argv[1]], timeout=10)
     fake.finish("complete")
     pump(root, lambda: app.forward.instate(["!disabled"]))
+
+    # A2: only its own setting can be edited, and both are sent with the move.
+    assert app.spinboxes["limit_us"].instate(["disabled"])
+    before = app.estimate.cget("text")
+    app.packing.set("A2 (timing limit)")
+    app.vars["limit_us"].set("5")
+    assert app.spinboxes["batch_us"].instate(["disabled"])
+    assert app.spinboxes["limit_us"].instate(["!disabled"])
+    assert app.estimate.cget("text") != before
     app.unit.set("microsteps")
     app.distance.set("300")
     app.back.invoke()
     pump(root, lambda: app.status["moving"])
     assert fake.sent("move")[-1] == "move -300"
+    assert fake.params["a2"] == 1 and fake.params["limit_us"] == 5
     app.stop_button.invoke()
     pump(root, lambda: app.status["result"] == "stopped")
 
@@ -192,6 +210,10 @@ def main():
         cancel()
         end = time.monotonic() + 0.4
         pump(root, lambda: time.monotonic() > end)
+    app.vars["limit_us"].set("26")
+    app.start_move(1)
+    assert app.move_token is None
+    app.vars["limit_us"].set("10")
     assert len(fake.sent("move")) == moves
 
     # Closing during a move stops, then disables, then closes.
@@ -264,6 +286,14 @@ def main():
     for text in ("broken", "[]", '{"microsteps": 5}'):
         dashboard.CONFIG.write_text(text)
         assert app._load_microsteps() == 4
+
+    # Older firmware without A2: say so, and keep working.
+    fake = FakePico()
+    del fake.params["a2"]
+    root = tk.Tk()
+    app = dashboard.App(root, fake.port)
+    pump(root, lambda: "older firmware" in app.log_box.get("1.0", "end") and app.status)
+    close(root, app)
 
     # Disconnect, then reconnect.
     fake = FakePico()

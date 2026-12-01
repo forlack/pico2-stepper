@@ -40,7 +40,8 @@ class Pico:
         assert reply["type"] != "error", (command, reply)
         return reply
 
-    def settings(self, speed=6000, accel=8000, start=80, batch_us=2000, queue_us=20000):
+    def settings(self, speed=6000, accel=8000, start=80, batch_us=2000, queue_us=20000,
+                 a2=0, limit_us=10):
         for name, value in locals().copy().items():
             if name != "self":
                 self.ok(f"set {name} {value}")
@@ -67,7 +68,9 @@ def main():
         position += steps
         error = f["elapsed_us"] - f["planned_us"]
         print(f"{label:32} {f['result']:9} edges={f['emitted_steps']:8} "
-              f"planned={f['planned_us'] / 1e6:.6f}s  measured-planned={error:+d}us")
+              f"planned={f['planned_us'] / 1e6:.6f}s  measured-planned={error:+d}us  "
+              f"packets={f['planned_packets']}")
+        assert f["late_steps"] == 0, f
         assert f["result"] == "complete" and f["emitted_steps"] == abs(steps), f
         assert f["position"] == position, f
         # The end is detected by a 1 ms poll that needs up to two passes.
@@ -87,34 +90,52 @@ def main():
     run("150k/s, 0.5 ms, short queue", -300000, speed=150000, accel=500000,
         batch_us=500, queue_us=5000)
 
-    pico.settings(speed=20000, accel=50000)
-    pico.ok("move 1000000")
-    for _ in range(300):  # USB traffic during motion
-        assert pico.ok("status")["moving"]
-    assert pico.send("move 5")["type"] == "error"
-    assert pico.send("disable")["type"] == "error"
-    pico.ok("stop")
-    f = pico.wait_for("finished", timeout=5)
-    print("stop under USB load:", f["result"], f["emitted_steps"], "edges")
-    assert f["result"] == "stopped" and f["emitted_steps"] == f["planned_steps"] < 1000000, f
-    position += f["emitted_steps"]
+    run("A2 original move", 25600, a2=1)
+    run("A2 reverse, 2 us", -25600, a2=1, limit_us=2)
+    run("normal again after A2", 25600)
+    run("A2 one step", 1, a2=1)
+    run("A2 seven steps back", -7, a2=1)
+    run("A2 constant 6k/s", 6000, "move_const", a2=1)
+    run("A2 25 us", -25600, a2=1, limit_us=25)
+    run("A2 50k/s, 5 us", 100000, speed=50000, accel=100000, a2=1, limit_us=5)
+    run("A2 150k/s constant, 10 s", 1500000, "move_const", speed=150000, a2=1)
+    for limit_us in (1, 10, 25):
+        run(f"A2 150k/s, 2M accel, {limit_us} us", -300000, speed=150000, accel=2000000,
+            queue_us=5000, a2=1, limit_us=limit_us)
 
-    for i in range(20):  # abort, then check the generator still works
+    for a2 in (0, 1):
+        name = "A2" if a2 else "normal"
+        pico.settings(speed=20000, accel=50000, a2=a2)
         pico.ok("move 1000000")
-        time.sleep(0.02 + 0.007 * i)
-        pico.ok("abort")
-        f = pico.wait_for("finished")
-        assert f["result"] == "aborted" and not f["position_certain"], f
+        for _ in range(300):  # USB traffic during motion
+            assert pico.ok("status")["moving"]
+        assert pico.send("move 5")["type"] == "error"
+        assert pico.send("disable")["type"] == "error"
+        pico.ok("stop")
+        f = pico.wait_for("finished", timeout=5)
+        print(f"{name}: stop under USB load:", f["result"], f["emitted_steps"], "edges")
+        assert f["result"] == "stopped" and f["late_steps"] == 0, f
+        assert f["emitted_steps"] == f["planned_steps"] < 1000000, f
         position += f["emitted_steps"]
-        assert f["position"] == position, f
-        time.sleep(0.03)
-        assert pico.ok("status")["position"] == position, "pulses continued after abort"
-        pico.ok("move 500")
-        f = pico.wait_for("finished")
-        position += 500
-        assert f["result"] == "complete" and f["position"] == position, f
-    print("20 abort-and-restart cycles passed")
 
+        for i in range(20):  # abort, then check the generator still works
+            pico.ok("move 1000000")
+            time.sleep(0.02 + 0.007 * i)
+            pico.ok("abort")
+            f = pico.wait_for("finished")
+            assert f["result"] == "aborted" and not f["position_certain"], f
+            position += f["emitted_steps"]
+            assert f["position"] == position, f
+            time.sleep(0.03)
+            assert pico.ok("status")["position"] == position, "pulses continued after abort"
+            pico.ok("move 500")
+            f = pico.wait_for("finished")
+            position += 500
+            assert f["result"] == "complete" and f["position"] == position, f
+        print(f"{name}: 20 abort-and-restart cycles passed")
+
+    for bad in ("set a2 2", "set a2 0.5", "set limit_us 0.9", "set limit_us 26"):
+        assert pico.send(bad)["type"] == "error", bad
     for bad in ("bench 4 1000", "bench 2 1000 fast", "bench 5 1000 other", "spin 0", "spin 10 x"):
         assert pico.send(bad)["type"] == "error", bad
 

@@ -31,13 +31,16 @@ SETTINGS = [
     ("start", "Start/end speed (RPM)", 1, 5000, 1),
     ("batch_us", "Batch length (µs)", 500, 100000, 500),
     ("queue_us", "Queue length (µs)", 5000, 100000, 5000),
+    ("limit_us", "A2 timing limit (µs)", 1, 25, 1),
 ]
+PACKING = {"Normal (fixed batch length)": 0, "A2 (timing limit)": 1}  # the Pico's "a2" setting
 RPM_SETTINGS = {"speed": "µsteps/s", "accel": "µsteps/s²", "start": "µsteps/s"}
 
 # These match the firmware (pio_batch_stepper.hpp).
 BATCH_BYTES = 8     # two 32-bit words
 RING_BATCHES = 128  # this memory is always reserved, whatever the move
 MIN_QUEUED = 4
+A2_MAX_BATCH = 0.010  # seconds
 
 
 def estimate_move(steps, values):
@@ -46,7 +49,8 @@ def estimate_move(steps, values):
     A batch lasts about batch_us, but always holds at least one whole step. The
     queue is refilled as the move runs, so its size does not depend on distance. Ramps can briefly queue more.
     """
-    batch = int(values["batch_us"]) / 1e6
+    a2 = values["a2"] == 1
+    batch = A2_MAX_BATCH if a2 else int(values["batch_us"]) / 1e6
     accel = values["accel"]
     start = min(values["start"], values["speed"])
     # Short moves turn around before reaching full speed.
@@ -55,10 +59,21 @@ def estimate_move(steps, values):
     cruise_steps = max(0.0, steps - 2 * ramp_steps)
     seconds = 2 * (peak - start) / accel + cruise_steps / peak
 
-    # Below this speed, rounding leaves one step in each batch.
-    single = min(peak, max(start, 1.5 / batch))
-    ramp_batches = ((single * single - start * start) / (2 * accel)
-                    + (peak - single) / accel / batch)
+    if a2:
+        # A batch has one speed, so on a ramp it lasts until the steps are off by the
+        # limit (or half a step gap). This comes out up to about 10% high.
+        slices = 200
+        ramp_batches = 0.0
+        for i in range(slices):
+            speed = start + (i + 0.5) * (peak - start) / slices
+            error = min(values["limit_us"] / 1e6, 0.5 / speed)
+            length = min(batch, math.sqrt(8 * error * speed / accel))
+            ramp_batches += min(speed, 1 / length) * (peak - start) / slices / accel
+    else:
+        # Below this speed, rounding leaves one step in each batch.
+        single = min(peak, max(start, 1.5 / batch))
+        ramp_batches = ((single * single - start * start) / (2 * accel)
+                        + (peak - single) / accel / batch)
     cruise_size = max(1, math.floor(peak * batch + 0.5))
     batches = math.ceil(2 * ramp_batches + cruise_steps / cruise_size - 1e-9)
     batches = min(steps, max(1, batches))
@@ -136,6 +151,7 @@ class App:
         self.shutdown = None     # {"then": function, "started": time} while closing
         self.last_poll = 0.0
         self.vars = {name: tk.StringVar() for name, *_ in SETTINGS}
+        self.packing = tk.StringVar(value=next(iter(PACKING)))
         self.microsteps = self._load_microsteps()
         self.microstep_choice = tk.StringVar(value=self._microstep_name())
         self._build()
@@ -272,6 +288,12 @@ class App:
                 self.vars[name].trace_add("write", lambda *_: self._show_step_rates())
         self._show_limits()
         row = len(SETTINGS)
+        ttk.Label(settings, text="Packing").grid(row=row, column=0, sticky="w", pady=2)
+        ttk.Combobox(settings, textvariable=self.packing, values=list(PACKING), state="readonly",
+                     width=26).grid(row=row, column=1, columnspan=2, padx=8, sticky="w")
+        self.packing.trace_add("write", lambda *_: self._show_packing())
+        self._show_packing()
+        row += 1
         ttk.Label(settings, text="Microstepping (must match the switches)").grid(
             row=row, column=0, sticky="w", pady=2)
         self.microstep_box = ttk.Combobox(settings, textvariable=self.microstep_choice,
@@ -295,7 +317,7 @@ class App:
         self.estimate = ttk.Label(distance, justify="left")
         distance.columnconfigure(3, weight=1)  # takes the extra width
         self.estimate.grid(row=1, column=0, columnspan=4, sticky="w", pady=(8, 0))
-        for var in (*self.vars.values(), self.distance, self.unit):
+        for var in (*self.vars.values(), self.packing, self.distance, self.unit):
             var.trace_add("write", lambda *_: self._show_estimate())
         self.back = button(move, "◀ Back", lambda: self.start_move(-1))
         self.back.grid(row=1, column=0, sticky="ew", padx=(0, 4))
@@ -335,6 +357,12 @@ class App:
         for name, _label, low, high, _step in SETTINGS:
             self.spinboxes[name].configure(from_=math.ceil(self.from_pico(name, low)),
                                            to=math.floor(self.from_pico(name, high)))
+
+    def _show_packing(self):
+        # Only one of these is used, depending on the packing.
+        a2 = PACKING[self.packing.get()] == 1
+        self.spinboxes["batch_us"].state(["disabled" if a2 else "!disabled"])
+        self.spinboxes["limit_us"].state(["!disabled" if a2 else "disabled"])
 
     def _show_step_rates(self):
         for name, label in self.rate_labels.items():
@@ -508,6 +536,11 @@ class App:
 
     def _load_settings(self, m):
         if m["type"] == "params":
+            if "a2" not in m:
+                self.log("This Pico has older firmware without A2, so moves won't start. "
+                         "Flash the new firmware.")
+                return
+            self.packing.set(next(name for name, value in PACKING.items() if value == m["a2"]))
             for name, *_ in SETTINGS:
                 self.vars[name].set(f"{round(self.from_pico(name, m[name]), 3):.10g}")
 
@@ -531,6 +564,7 @@ class App:
                 raise ValueError(f"{label}: must be between {self.from_pico(name, low):,.10g} "
                                  f"and {self.from_pico(name, high):,.10g}{where}")
             values[name] = value
+        values["a2"] = PACKING[self.packing.get()]
         return values
 
     def read_inputs(self, direction):
