@@ -8,6 +8,11 @@
 - The user said "batching" sounded and felt slightly smoother than A2. **It's not yet known
   whether that came from single moves** (where the setting applies) or G-code (where it
   doesn't, so both runs were A2). If single moves: next, compare A2 at 2, 5 and 10 us.
+- **50 turns at 1,500 RPM with A2: 72,000 RPM/s left a vibration noise for the whole steady
+  part. 12,000 RPM/s sounded smoother.** Steps are the same at steady speed, so this is
+  probably mid-band resonance that the sharp start sets off and the bare motor doesn't damp.
+  Try a load, a damper, 1/16, nearby speeds, or S-curve acceleration later. Not a firmware bug
+  as far as is known. Normal packing at 72,000 hasn't been compared.
 - Earlier, a back-and-forth G-code test skipped at 48,000 RPM/s. The settings that differed
   from the 72,000 run weren't reported.
 
