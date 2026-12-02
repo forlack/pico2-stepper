@@ -2,6 +2,14 @@
 
 ## Motor results (reported by the user)
 
+**2026-12-01, back at the motor (user's report, by feel and sound):**
+- Single moves, normal packing and A2 at 10 us: **both reached 72,000 RPM/s at 1,500 RPM
+  without skipping.** Microstepping wasn't stated (the saved setting was 1/2).
+- **Normal packing sounded and felt slightly smoother, with less vibration, than A2.**
+  The best guess is A2's 10 us limit. Next: compare A2 at 2, 5 and 10 us with normal packing.
+- G-code (always A2) back and forth: 48,000 RPM/s sometimes passed, then skipped. Reversals
+  with no pause are harder than single moves.
+
 Mounting was not controlled, so **none of these is a reliable baseline**.
 
 | Result | Notes |
