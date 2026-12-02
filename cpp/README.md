@@ -196,5 +196,5 @@ Type it in or open a file, then click **Check** and **Run**. X is the only axis.
 | `dry on` / `dry off` | Send pulses with the driver kept off |
 | `bootsel` | Turn the driver off and reboot for flashing |
 
-`abort` is not a safety stop: use a switch on motor power for that. `position`
+`position`
 counts pulses, so it cannot detect a stalled motor.

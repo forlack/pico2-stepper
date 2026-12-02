@@ -406,8 +406,7 @@ class App:
         self.log_box = tk.Text(main, height=7, width=60, state="disabled", wrap="word",
                                takefocus=False, font="TkFixedFont")
         self.log_box.grid(row=5, sticky="nsew", pady=(10, 0))
-        ttk.Label(main, text="Abort is not a safety stop: keep the motor power switch in reach. "
-                             "Closing this window stops the motor and turns the driver off.",
+        ttk.Label(main, text="Closing this window stops the motor and turns the driver off.",
                   wraplength=480).grid(sticky="w", pady=(8, 0))
 
         panel = ttk.LabelFrame(outer, text="G-code (X axis)", padding=10)
