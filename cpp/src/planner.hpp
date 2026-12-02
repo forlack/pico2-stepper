@@ -10,7 +10,7 @@ struct MotionParams {
     double start_speed = 80;    // first and last speed of a ramp
     uint32_t batch_us = 2000;   // target duration of one packet
     uint32_t max_batch_steps = 0;  // benchmark only: limit steps per packet. 0 = off
-    bool merged = false;        // A2 packing. Uses limit_us instead of batch_us
+    bool merged = true;         // A2 packing (the default). Uses limit_us instead of batch_us
     double limit_us = 10;       // A2: how early or late a step may be
 };
 

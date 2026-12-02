@@ -405,8 +405,8 @@ def main():
     pump(root, lambda: app.status["moving"])
     assert fake.sent("move") == ["move 2000"] and fake.params["speed"] == 1200
     assert len([c for c in fake.commands[:fake.commands.index("move 2000")]
-                if c.startswith("set ")]) == 7
-    assert fake.params["a2"] == 0
+                if c.startswith("set ")]) == 6
+    assert fake.params["a2"] == 1 and fake.params["queue_us"] == 20000
     assert app.forward.instate(["disabled"]) and app.disable_button.instate(["disabled"])
     pump(root, lambda: "10 of 128 batches" in app.queue_label.cget("text")
          and "80 of 1,024 bytes" in app.queue_label.cget("text"))
@@ -422,13 +422,10 @@ def main():
     fake.finish("complete")
     pump(root, lambda: app.forward.instate(["!disabled"]))
 
-    # A2: only its own setting can be edited, and both are sent with the move.
-    assert app.spinboxes["limit_us"].instate(["disabled"])
+    # Always A2. The timing limit changes the estimate, and is sent with the move.
+    assert "batch_us" not in app.spinboxes and "queue_us" not in app.spinboxes
     before = app.estimate.cget("text")
-    app.packing.set("A2 (timing limit)")
     app.vars["limit_us"].set("5")
-    assert app.spinboxes["batch_us"].instate(["disabled"])
-    assert app.spinboxes["limit_us"].instate(["!disabled"])
     assert app.estimate.cget("text") != before
     app.unit.set("microsteps")
     app.distance.set("300")

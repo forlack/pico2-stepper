@@ -32,11 +32,11 @@ SETTINGS = [
     ("speed", "Speed (RPM)", 1, 150000, 50),
     ("accel", "Acceleration (RPM/s)", 1, 2000000, 100),
     ("start", "Start/end speed (RPM)", 1, 5000, 1),
-    ("batch_us", "Batch length (µs)", 500, 100000, 500),
-    ("queue_us", "Queue length (µs)", 5000, 100000, 5000),
-    ("limit_us", "A2 timing limit (µs)", 1, 25, 1),
+    ("limit_us", "Timing limit (µs)", 1, 25, 1),
 ]
-PACKING = {"Normal (fixed batch length)": 0, "A2 (timing limit)": 1}  # the Pico's "a2" setting
+# Always A2 packing, with 20 ms planned ahead. Stop takes back what hasn't been sent, so a
+# longer queue hardly changes how soon it brakes. Normal packing is still in the firmware.
+FIXED_SETTINGS = {"a2": 1, "queue_us": 20000}
 # G-code limits, in real units, so they don't depend on microstepping.
 GCODE_SETTINGS = [
     ("max_speed", "Max speed (mm/s)", 450),
@@ -196,7 +196,6 @@ class App:
         self.shutdown = None     # {"then": function, "started": time} while closing
         self.last_poll = 0.0
         self.vars = {name: tk.StringVar() for name, *_ in SETTINGS}
-        self.packing = tk.StringVar(value=next(iter(PACKING)))
         self.microsteps = self._load_microsteps()
         saved = self._load_config().get("gcode")
         saved = saved if isinstance(saved, dict) else {}
@@ -361,12 +360,6 @@ class App:
                 self.vars[name].trace_add("write", lambda *_: self._show_step_rates())
         self._show_limits()
         row = len(SETTINGS)
-        ttk.Label(settings, text="Packing").grid(row=row, column=0, sticky="w", pady=2)
-        ttk.Combobox(settings, textvariable=self.packing, values=list(PACKING), state="readonly",
-                     width=26).grid(row=row, column=1, columnspan=2, padx=8, sticky="w")
-        self.packing.trace_add("write", lambda *_: self._show_packing())
-        self._show_packing()
-        row += 1
         ttk.Label(settings, text="Microstepping (must match the switches)").grid(
             row=row, column=0, sticky="w", pady=2)
         self.microstep_box = ttk.Combobox(settings, textvariable=self.microstep_choice,
@@ -390,7 +383,7 @@ class App:
         self.estimate = ttk.Label(distance, justify="left")
         distance.columnconfigure(3, weight=1)  # takes the extra width
         self.estimate.grid(row=1, column=0, columnspan=4, sticky="w", pady=(8, 0))
-        for var in (*self.vars.values(), self.packing, self.distance, self.unit):
+        for var in (*self.vars.values(), self.distance, self.unit):
             var.trace_add("write", lambda *_: self._show_estimate())
         self.back = button(move, "◀ Back", lambda: self.start_move(-1))
         self.back.grid(row=1, column=0, sticky="ew", padx=(0, 4))
@@ -489,12 +482,6 @@ class App:
             self.spinboxes[name].configure(from_=math.ceil(self.from_pico(name, low)),
                                            to=math.floor(self.from_pico(name, high)))
 
-    def _show_packing(self):
-        # Only one of these is used, depending on the packing.
-        a2 = PACKING[self.packing.get()] == 1
-        self.spinboxes["batch_us"].state(["disabled" if a2 else "!disabled"])
-        self.spinboxes["limit_us"].state(["!disabled" if a2 else "disabled"])
-
     def _show_step_rates(self):
         for name, label in self.rate_labels.items():
             try:
@@ -514,7 +501,7 @@ class App:
             f"Estimate: about {batches:,} batches, {seconds:,.2f} s\n"
             f"Queue memory at full speed: about {format_bytes(queued * BATCH_BYTES)} ({queued} batches)\n"
             f"Total sent through the queue: about {format_bytes(batches * BATCH_BYTES)}\n"
-            f"Always reserved so Stop can undo: {format_bytes(REWIND_A2)} (A2), "
+            f"Always reserved so Stop can undo: {format_bytes(REWIND_A2)} (single moves), "
             f"{format_bytes(REWIND_JOINED)} (G-code)"))
 
     def _refresh(self):
@@ -688,7 +675,6 @@ class App:
                 self.log("This Pico has older firmware without A2, so moves won't start. "
                          "Flash the new firmware.")
                 return
-            self.packing.set(next(name for name, value in PACKING.items() if value == m["a2"]))
             for name, *_ in SETTINGS:
                 self.vars[name].set(f"{round(self.from_pico(name, m[name]), 3):.10g}")
 
@@ -715,9 +701,7 @@ class App:
                 raise ValueError(f"{label}: must be between {self.from_pico(name, low):,.10g} "
                                  f"and {self.from_pico(name, high):,.10g}{where}")
             values[name] = value
-        if not names:
-            values["a2"] = PACKING[self.packing.get()]
-        return values
+        return {**values, **FIXED_SETTINGS}
 
     def read_inputs(self, direction):
         """Return (settings, signed microsteps), or raise ValueError with a message."""
@@ -899,7 +883,7 @@ class App:
         run.program = program
         run.accel = limits["max_accel"] * self.steps_per_turn / limits["mm_per_turn"]
         try:
-            settings = self.read_settings(("limit_us", "queue_us"))
+            settings = self.read_settings(("limit_us",))
         except ValueError as error:
             self._end_gcode(run, f"Not started: {error}")
             return

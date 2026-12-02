@@ -19,7 +19,8 @@ static double ideal_seconds(double n, const MotionParams& p) {
 }
 
 // Runs a move, optionally requesting a stop after some packets.
-static Planner run(uint32_t steps, const MotionParams& p, int stop_after = -1) {
+static Planner run(uint32_t steps, MotionParams p, int stop_after = -1) {
+    p.merged = false;  // these check normal packing. A2 is the default
     Planner planner(kClock, kOverhead, kMinPeriod);
     planner.begin(steps, p);
     Packet packet;
@@ -219,6 +220,7 @@ int main() {
     for (uint32_t limit : {1u, 16u}) {  // benchmark limit on steps per packet
         MotionParams limited;
         limited.max_batch_steps = limit;
+        limited.merged = false;  // the benchmarks limit normal packing
         Planner planner = run(25600, limited);
         CHECK(std::fabs(double(planner.planned_cycles()) / kClock - ideal_seconds(25600, limited)) < 0.002);
         planner.begin(25600, limited);
