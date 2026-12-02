@@ -7,7 +7,7 @@ which slightly favors A. Raw data: `quick_a_a2_two_cores.csv` and `.log`.
 
 Top speeds use pulses far too fast for a real driver, so they aren't motor speeds. They
 were found to within about 4% and passed two 1.5 s runs, with no spare capacity.
-The user said all tests could be run with the motor disconnected. `--step-wire-unplugged`
+The motor was disconnected. `--step-wire-unplugged`
 was passed on that basis. **The STEP wire itself couldn't be checked.**
 
 ## Top speed

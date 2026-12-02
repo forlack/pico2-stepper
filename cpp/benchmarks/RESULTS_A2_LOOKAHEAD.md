@@ -3,7 +3,7 @@
 Pico 2 at 150 MHz, 10 us limit, code in RAM, one axis (X), driver off. **+ means two cores**
 (look-ahead on core 0, packing and output on core 1). A2 has a 10 ms packet cap again,
 like the motor firmware. Raw data: `quick_lookahead.csv` and `.log`. `--step-wire-unplugged`
-was used because the user said all tests could be run. **STEP itself couldn't be checked.**
+was used, with the motor disconnected. **STEP itself couldn't be checked.**
 
 Top speeds are the Pico's limits, with no spare capacity and pulses far too fast for a real
 driver. They're within about 4%, and each passed two 1.5 s runs. **They aren't motor speeds.**

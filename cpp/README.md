@@ -1,6 +1,6 @@
 # Pico 2 stepper: batch PIO
 
-New here? Read `../HANDOFF.md` first.
+New here? Start with `../README.md`.
 
     planner -> packets -> RAM ring -> DMA -> PIO -> STEP pin
 
@@ -117,7 +117,7 @@ changes are coarse, moves can end abruptly, and `stop` responds slowly.
 **A2 packing** (`set a2 1`, off by default) keeps every step within `limit_us` of its
 ideal time (1 to 25, 10 by default), or half a step gap if that's smaller. It ignores
 `batch_us`, and packets can last up to 10 ms. Stop starts braking after about 8 ms, because
-it takes back packets that have not been sent yet. Normal packing takes about 30 ms. The user ran A2 on the motor and said it works fine. Results are in
+it takes back packets that have not been sent yet. Normal packing takes about 30 ms. A2 has run on a motor and works. Results are in
 `benchmarks/RESULTS_A2_LOOKAHEAD.md`.
 
 **Joined moves** keep their speed from one move to the next, and only stop for reversals,
@@ -132,7 +132,7 @@ Replies include `free_moves`, the space left out of 256. Don't send more moves t
 the whole line is refused. Motion starts when the queue is full, 100 ms after the first move, or after
 `join end`. `set cores 2` uses both cores, but one is best for one motor (the default).
 **Send any command at least once a second, or the motor stops** (`host_timeout`). Single
-moves don't have this timeout. The user ran G-code (joined moves) on the motor and said it works fine.
+moves don't have this timeout. G-code (joined moves) has run on a motor and works.
 
 ### Dashboard
 

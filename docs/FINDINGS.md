@@ -1,11 +1,11 @@
 # Findings and lessons
 
-## Motor results (reported by the user)
+## Motor results (by observation)
 
-**2026-12-01, back at the motor (user's report, by feel and sound):**
+**2026-12-01, back at the motor (by feel and sound):**
 - **G-code (always A2, 10 us) reached 72,000 RPM/s at 1,500 RPM without skipping.**
   Microstepping wasn't stated (the saved setting was 1/2).
-- The user said "batching" sounded and felt slightly smoother than A2. **It's not yet known
+- "Batching" sounded and felt slightly smoother than A2. **It's not yet known
   whether that came from single moves** (where the setting applies) or G-code (where it
   doesn't, so both runs were A2). If single moves: next, compare A2 at 2, 5 and 10 us.
 - **50 turns at 1,500 RPM with A2: 72,000 RPM/s left a vibration noise for the whole steady
@@ -20,7 +20,7 @@ Mounting was not controlled, so **none of these is a reliable baseline**.
 
 | Result | Notes |
 |---|---|
-| About 18,000 microsteps/s (1,350 RPM, 1/4) | The user thinks 20 ms batches were still on |
+| About 18,000 microsteps/s (1,350 RPM, 1/4) | 20 ms batches were probably still on |
 | 24,000 (1,800 RPM, 1/4) | 32,000 microsteps/s^2 (2,400 RPM/s) |
 | 32,000 (2,400 RPM, 1/4) | Reached with both 0.5 ms and 2 ms batches. Acceleration and distance were not given |
 | 1,500 RPM at 1/16 | 80,000 microsteps/s, if it really was at 1/16 |

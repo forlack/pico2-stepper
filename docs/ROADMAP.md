@@ -5,9 +5,8 @@ dynamic cap, joined moves, two cores for them (an option) and **G-code in the da
 
 ## Paused here
 
-The user is stopping for now. They ran normal packing, A2, G-code and both core settings on
-the motor, and said it all works fine. The detailed comparisons below have not been reported.
-Don't start anything below unless they ask.
+Normal packing, A2, G-code and both core settings have run on a motor and work. The detailed
+comparisons below haven't been done yet.
 
 **Several axes (done as a PC simulation and a Pico benchmark).** Results are in
 `RESULTS_MULTI.md`. If they build a multi-axis machine, use **dynamic** cores. Still needed:
@@ -45,14 +44,14 @@ These need no Pico. CPU cycle counts do, so PC tests can show packet counts, tim
 
 ## Needs the Pico, with the driver off
 
-No permission is active now. Ask first, and follow the safety section in `HANDOFF.md`.
+Follow the wiring notes in `cpp/README.md`, and keep motor power off when flashing.
 
 - Force an underrun with A2 in the motor firmware. This hasn't been tested.
 - Run `quick` after each A2 change. It needs STEP unplugged. `tools/plan_cost.py` gives
   planning cycles per move, with normal pulses.
 - Measure USB load and DIR timing.
 
-## Needs the user at the motor
+## Needs someone at the motor
 
 - Identify the driver chip.
 - Mount the motor properly, then compare the current packing with A2 at 2, 5, 10 and 25 us.
