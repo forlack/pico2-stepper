@@ -72,6 +72,19 @@
 - **Test run** uses dry run. When it ends, the Pico's position count goes back to what it
   was. Without that, the next real move could go the wrong way.
 
+### ULN2003 driver (28BYJ-48)
+
+- `driver a4988` or `driver uln2003 half|full` (driver off, not moving) unloads one
+  driver's PIO programs and loads the other's. pio0 keeps the same state machine and DMA.
+- `uln_step` uses no STEP or DIR pins. ISR holds the 8 coil patterns, and each step rotates
+  it with `in isr, 4` (forward) or `in isr, 28` (back), then `mov pins, isr` drives
+  IN1-IN4 on GP6-GP9. Every packet carries its direction, as joined moves do. Its timing
+  is the same as `step_before`, but with a 6-cycle period overhead and 5 cycles per packet.
+- Each step sets IRQ 0, and `step_counter` on the same PIO counts them, in place of the edge
+  counter. On enable, after an abort, and after dry run, the pattern is set again from the
+  counted position, so the coils always match it.
+- Driver off or dry run: GP6-GP9 go back to plain low outputs, so the coils are off.
+
 ## Benchmark firmware (`cpp/abc`): separate, and the driver is always off
 
 It runs from RAM at 150 MHz. Everything runs on core 0, except **A+ and A2+**. Those do

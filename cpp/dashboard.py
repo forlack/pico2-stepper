@@ -19,6 +19,12 @@ import gcode
 
 FULL_STEPS_PER_TURN = 200
 MICROSTEPS = {"Full step": 1, "1/2": 2, "1/4": 4, "1/8": 8, "1/16": 16, "1/32": 32}
+# The Pico loads only the chosen driver's PIO programs.
+DRIVERS = {"A4988 (STEP/DIR)": "a4988", "28BYJ-48 + ULN2003": "uln2003"}
+# The 28BYJ-48's gearbox is 63.68395:1, not 64:1, so one turn is about 2,037.9 full steps
+# (4,075.8 half steps), not 2,048.
+BYJ_FULL_STEPS_PER_TURN = 32 * 63.68395
+COIL_MODES = {"Full step": 1, "Half step": 2}
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "stepper-dashboard.json"
 MAX_MOVE = 1_000_000_000
 POLL_MS = 150
@@ -196,6 +202,7 @@ class App:
         self.shutdown = None     # {"then": function, "started": time} while closing
         self.last_poll = 0.0
         self.vars = {name: tk.StringVar() for name, *_ in SETTINGS}
+        self.driver = self._load_driver()
         self.microsteps = self._load_microsteps()
         saved = self._load_config().get("gcode")
         saved = saved if isinstance(saved, dict) else {}
@@ -208,6 +215,7 @@ class App:
         self.x_only = tk.BooleanVar(value=False)
         self.test_run = tk.BooleanVar(value=False)
         self.microstep_choice = tk.StringVar(value=self._microstep_name())
+        self.driver_choice = tk.StringVar(value=self._driver_name())
         self._build()
         root.protocol("WM_DELETE_WINDOW", lambda: self.begin_shutdown(root.destroy))
         root.bind("<Escape>", lambda _event: self.abort())
@@ -216,10 +224,24 @@ class App:
         self.connect()
 
     # ---- microstepping: must match the driver's switches, which software can't set ----
+    # On a ULN2003 it is half or full step instead, which the Pico sets.
+
+    @property
+    def uln(self):
+        return self.driver == "uln2003"
 
     @property
     def steps_per_turn(self):
-        return FULL_STEPS_PER_TURN * self.microsteps
+        return (BYJ_FULL_STEPS_PER_TURN if self.uln else FULL_STEPS_PER_TURN) * self.microsteps
+
+    @property
+    def step_options(self):
+        return COIL_MODES if self.uln else MICROSTEPS
+
+    def driver_command(self):
+        if self.uln:
+            return f"driver uln2003 {'half' if self.microsteps == 2 else 'full'}"
+        return "driver a4988"
 
     def to_pico(self, name, value):
         return value * self.steps_per_turn / 60 if name in RPM_SETTINGS else value
@@ -228,7 +250,14 @@ class App:
         return value * 60 / self.steps_per_turn if name in RPM_SETTINGS else value
 
     def _microstep_name(self):
-        return next(name for name, value in MICROSTEPS.items() if value == self.microsteps)
+        return next(name for name, value in self.step_options.items() if value == self.microsteps)
+
+    def _driver_name(self):
+        return next(name for name, value in DRIVERS.items() if value == self.driver)
+
+    def _load_driver(self):
+        value = self._load_config().get("driver")
+        return value if value in DRIVERS.values() else "a4988"
 
     def _load_config(self):
         try:
@@ -238,12 +267,16 @@ class App:
         return config if isinstance(config, dict) else {}
 
     def _load_microsteps(self):
+        if self.uln:
+            value = self._load_config().get("coil_steps")
+            return value if type(value) is int and value in COIL_MODES.values() else 2
         value = self._load_config().get("microsteps")
         return value if type(value) is int and value in MICROSTEPS.values() else 4
 
     def _save_config(self):
         config = self._load_config()
-        config["microsteps"] = self.microsteps
+        config["driver"] = self.driver
+        config["coil_steps" if self.uln else "microsteps"] = self.microsteps
         try:
             config["gcode"] = {**self.read_limits(), "cores": int(self.cores.get())}
         except ValueError:
@@ -255,24 +288,62 @@ class App:
             self.log(f"Could not save the settings: {error}")
 
     def change_microsteps(self):
-        new = MICROSTEPS[self.microstep_choice.get()]
+        new = self.step_options[self.microstep_choice.get()]
         if new == self.microsteps:
             return
         if not self.microstep_box.instate(["!disabled"]):
             self.microstep_choice.set(self._microstep_name())
             return
-        # RPM and turns stay as they are. Only a distance in microsteps must change.
-        ratio = new / self.microsteps
+        old = self.steps_per_turn
         self.microsteps = new
+        if self.uln:
+            self.send(self.driver_command())
+            self.log(f"Now {self._microstep_name().lower()} ({self.steps_per_turn:,.6g} per "
+                     "turn). RPM and RPM/s are unchanged. Click Zero position, because the "
+                     "old count used the old setting.")
+        else:
+            self.log(f"Microstepping is now {self._microstep_name()} ({self.steps_per_turn:,} "
+                     "per turn). RPM and RPM/s are unchanged. The switches must match. "
+                     "Click Zero position, because the old count used the old setting.")
+        self._steps_per_turn_changed(old)
+
+    def change_driver(self):
+        new = DRIVERS[self.driver_choice.get()]
+        if new == self.driver:
+            return
+        if not self.driver_box.instate(["!disabled"]):
+            self.driver_choice.set(self._driver_name())
+            return
+        old = self.steps_per_turn
+        self._save_config()  # keeps this driver's stepping
+        self.driver = new
+        self.microsteps = self._load_microsteps()
+        self.microstep_box.configure(values=list(self.step_options))
+        self.microstep_choice.set(self._microstep_name())
+        self.microstep_label.configure(text=self._step_label())
+        self.send(self.driver_command())
+        if self.uln:
+            stepping = self._microstep_name().lower()
+            self.log(f"Driver: 28BYJ-48 on a ULN2003, IN1-IN4 on GP6-GP9, {stepping} "
+                     f"({self.steps_per_turn:,.6g} per turn). The A4988 programs are "
+                     "unloaded, and EN stays off. Ours ran at 25 RPM, but not faster. "
+                     "Click Zero position.")
+        else:
+            self.log(f"Driver: A4988 (STEP/DIR), {self._microstep_name()} microstepping "
+                     f"({self.steps_per_turn:,} per turn). Click Zero position.")
+        self._steps_per_turn_changed(old)
+
+    def _step_label(self):
+        return "Stepping" if self.uln else "Microstepping (must match the switches)"
+
+    def _steps_per_turn_changed(self, old):
+        # RPM and turns stay as they are. Only a distance in microsteps must change.
         if self.unit.get() == "microsteps":
             try:
-                self.distance.set(f"{float(self.distance.get()) * ratio:.10g}")
+                self.distance.set(f"{float(self.distance.get()) * self.steps_per_turn / old:.10g}")
             except ValueError:
                 pass  # blank or invalid: checked when a move starts
         self._save_config()
-        self.log(f"Microstepping is now {self._microstep_name()} ({self.steps_per_turn:,} per "
-                 "turn). RPM and RPM/s are unchanged. The switches must match. "
-                 "Click Zero position, because the old count used the old setting.")
         # Update the Pico too, so reopening the dashboard loads the new values.
         for name in RPM_SETTINGS:
             try:
@@ -360,10 +431,17 @@ class App:
                 self.vars[name].trace_add("write", lambda *_: self._show_step_rates())
         self._show_limits()
         row = len(SETTINGS)
-        ttk.Label(settings, text="Microstepping (must match the switches)").grid(
-            row=row, column=0, sticky="w", pady=2)
+        ttk.Label(settings, text="Driver").grid(row=row, column=0, sticky="w", pady=2)
+        self.driver_box = ttk.Combobox(settings, textvariable=self.driver_choice,
+                                       values=list(DRIVERS), state="readonly", width=20)
+        self.driver_box.grid(row=row, column=1, columnspan=2, padx=8, sticky="w")
+        self.driver_box.bind("<<ComboboxSelected>>", lambda _event: self.change_driver())
+        row += 1
+        self.microstep_label = ttk.Label(settings, text=self._step_label())
+        self.microstep_label.grid(row=row, column=0, sticky="w", pady=2)
         self.microstep_box = ttk.Combobox(settings, textvariable=self.microstep_choice,
-                                          values=list(MICROSTEPS), state="readonly", width=10)
+                                          values=list(self.step_options), state="readonly",
+                                          width=10)
         self.microstep_box.grid(row=row, column=1, padx=8)
         self.microstep_box.bind("<<ComboboxSelected>>", lambda _event: self.change_microsteps())
         self.turn_label = ttk.Label(settings)
@@ -519,7 +597,8 @@ class App:
         allow(self.zero_button, idle)
         # Switches should only be changed with the driver off.
         allow(self.microstep_box, idle and not s["enabled"])
-        self.turn_label.configure(text=f"{self.steps_per_turn:,}/turn")
+        allow(self.driver_box, idle and not s["enabled"])
+        self.turn_label.configure(text=f"{self.steps_per_turn:,.6g}/turn")
         allow(self.back, idle and s["enabled"])
         allow(self.forward, idle and s["enabled"])
         # A test run needs the driver off, and a real one needs it on.
@@ -676,6 +755,13 @@ class App:
                 return
             for name, *_ in SETTINGS:
                 self.vars[name].set(f"{round(self.from_pico(name, m[name]), 3):.10g}")
+            # The Pico starts with the A4988 after a reset, so tell it which driver is wired.
+            if "driver" not in m:
+                if self.uln:
+                    self.log("This Pico's firmware has no ULN2003 support. Flash the new firmware.")
+            elif self.driver_command() != (f"driver uln2003 {m['coils']}" if m["driver"] == "uln2003"
+                                           else "driver a4988"):
+                self.send(self.driver_command())
 
     # ---- actions ----
 

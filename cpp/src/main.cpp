@@ -36,23 +36,26 @@ void print_status(PioBatchStepper& motor, const char* type) {
            "\"position_certain\":%s,\"planned_speed\":%.1f,\"planned_steps\":%lu,"
            "\"emitted_steps\":%lu,\"planned_us\":%llu,\"elapsed_us\":%llu,"
            "\"queued_packets\":%lu,\"planned_packets\":%lu,\"late_steps\":%lu,\"joined\":%s,"
-           "\"free_moves\":%lu,\"segments\":%lu,\"dir_pin\":%d,\"cores\":%lu,\"result\":\"%s\"}\n",
+           "\"free_moves\":%lu,\"segments\":%lu,\"dir_pin\":%d,\"cores\":%lu,\"result\":\"%s\","
+           "\"coils\":%lu}\n",
            type, b(s.moving), b(s.enabled), b(s.dry_run), s.position, b(s.position_certain),
            s.planned_speed, (unsigned long)s.planned_steps, (unsigned long)s.emitted_steps,
            s.planned_us, s.elapsed_us, (unsigned long)s.queued_packets,
            (unsigned long)s.planned_packets, (unsigned long)s.late_steps, b(s.joined),
            (unsigned long)s.free_moves, (unsigned long)s.segments, s.dir_pin ? 1 : 0,
-           (unsigned long)s.cores, result_name(s.result));
+           (unsigned long)s.cores, result_name(s.result), (unsigned long)s.coils);
 }
 
-void print_params() {
+void print_params(PioBatchStepper& motor) {
+    const bool uln = motor.driver() == Driver::Uln2003;
     printf("{\"type\":\"params\",\"speed\":%.3f,\"accel\":%.3f,\"start\":%.3f,"
            "\"batch_us\":%lu,\"queue_us\":%lu,\"a2\":%d,\"limit_us\":%.3f,"
-           "\"cores\":%lu,\"batch_steps\":%lu}\n",
+           "\"cores\":%lu,\"batch_steps\":%lu,\"driver\":\"%s\",\"coils\":\"%s\"}\n",
            params.speed, params.accel, params.start_speed,
            (unsigned long)params.batch_us, (unsigned long)queue_us,
            params.merged ? 1 : 0, params.limit_us, (unsigned long)cores,
-           (unsigned long)params.max_batch_steps);
+           (unsigned long)params.max_batch_steps, uln ? "uln2003" : "a4988",
+           motor.half_step() ? "half" : "full");
 }
 
 void reply(const char* error) {
@@ -166,11 +169,21 @@ void handle(PioBatchStepper& motor, char* line) {
     if (is("status")) {
         print_status(motor, "status");
     } else if (is("params")) {
-        print_params();
+        print_params(motor);
     } else if (is("set")) {
         const char* error = set_param(a, b);
         if (error) reply(error);
-        else print_params();
+        else print_params(motor);
+    } else if (is("driver")) {
+        // Loads only that driver's PIO programs. Driver off and not moving.
+        const char* error = "usage: driver a4988 | driver uln2003 half|full";
+        if (a && !strcmp(a, "a4988") && !b) {
+            error = motor.set_driver(Driver::A4988, motor.half_step());
+        } else if (a && !strcmp(a, "uln2003") && b && (!strcmp(b, "half") || !strcmp(b, "full"))) {
+            error = motor.set_driver(Driver::Uln2003, !strcmp(b, "half"));
+        }
+        if (error) reply(error);
+        else print_params(motor);
     } else if (is("enable")) {
         reply(motor.enable());
     } else if (is("disable")) {
@@ -254,7 +267,7 @@ void handle(PioBatchStepper& motor, char* line) {
         }
     } else if (is("help")) {
         printf("{\"type\":\"help\",\"commands\":\"status | params | set NAME VALUE | enable | "
-               "disable | dry on/off | move N | move_const N | join begin/end | j STEPS SPEED ... | bench PERIOD STEPS [fast/fastpad] | spin N [idle] | profile | stop | abort | zero | bootsel\"}\n");
+               "disable | dry on/off | driver a4988 | driver uln2003 half/full | move N | move_const N | join begin/end | j STEPS SPEED ... | bench PERIOD STEPS [fast/fastpad] | spin N [idle] | profile | stop | abort | zero | bootsel\"}\n");
     } else {
         reply("unknown command: try help");
     }

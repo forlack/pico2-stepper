@@ -22,7 +22,14 @@ struct StepperStatus {
     bool dir_pin;              // the real level on the DIR pin
     uint32_t cores;            // used by the newest move
     MoveResult result;
+    uint32_t coils;            // the real levels on IN1-IN4 (GP6-GP9), IN1 = bit 0
 };
+
+// What the motor is wired to. Only that driver's PIO programs are loaded.
+//   A4988:   EN, STEP and DIR on GP2-GP4 (any STEP/DIR driver)
+//   Uln2003: 28BYJ-48 through a ULN2003 board, IN1-IN4 on GP6-GP9. EN stays high, and
+//            STEP and DIR stay low and aren't used.
+enum class Driver { A4988, Uln2003 };
 
 // Which PIO program makes the pulses. See stepper.pio.
 enum class PulseProgram { WaitAfter, WaitBefore, Joined, Fast };
@@ -62,8 +69,13 @@ struct SpinResult {
 class PioBatchStepper {
 public:
     PioBatchStepper();
-    static void init_pins_safe();  // call first: driver off, STEP low
-    void init();
+    static void init_pins_safe();  // call first: driver off, STEP low, coils off
+    void init();                   // starts with the A4988 programs
+
+    // Only while not moving and with the driver off. half_step: ULN2003 only.
+    const char* set_driver(Driver driver, bool half_step);
+    Driver driver() const { return driver_; }
+    bool half_step() const { return half_step_; }
 
     const char* enable();  // these return nullptr on success, or an error
     const char* disable();
@@ -131,10 +143,22 @@ private:
     bool stalled() const;
     uint32_t read_edges();
     uint32_t packet_cycles(const Words& words) const;
+    bool uln() const { return driver_ == Driver::Uln2003; }
+    // Packets carry the direction in bit 0 of word 1: joined moves, and every ULN2003 move.
+    bool packed_dir() const { return joined_ || uln(); }
+    void load_a4988();
+    void unload_a4988();
+    void load_uln();
+    void unload_uln();
+    void set_coils(bool on);  // ULN2003: connect IN1-IN4 to PIO, or hold them low
+    void sync_coil_phase();   // ULN2003: point the coil pattern at position_
 
     static PioBatchStepper* instance_;
-    PIO pio_ = pio0, counter_pio_ = pio1;
+    PIO pio_ = pio0, counter_pio_ = pio1;  // ULN2003: the counter is on pio0 too
     uint sm_ = 0, counter_sm_ = 0, offset_ = 0, before_offset_ = 0, joined_offset_ = 0, fast_offset_ = 0;
+    uint counter_offset_ = 0, uln_offset_ = 0;
+    Driver driver_ = Driver::A4988;
+    bool half_step_ = true;
     int dma_ = -1;
     uint32_t clock_hz_, high_delay_;
     uint32_t fixed_cycles_;  // step period minus the low delay

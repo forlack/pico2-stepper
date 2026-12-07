@@ -30,6 +30,7 @@ public:
     PathPlanner(uint32_t clock_hz, uint32_t overhead_cycles)
         : clock_(clock_hz), overhead_(overhead_cycles) {}
 
+    void set_overhead(uint32_t cycles) { overhead_ = cycles; }  // only before begin()
     void begin(double accel, double limit_us, uint32_t min_period_cycles, bool two_cores = false);
     // False if the queue is full, the move is not valid, or after finish() or stop().
     bool add(int32_t steps, double speed);

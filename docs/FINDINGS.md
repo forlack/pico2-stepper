@@ -2,6 +2,10 @@
 
 ## Motor results (by observation)
 
+**2026-12-06, 28BYJ-48 on a ULN2003 (dashboard, ULN2003 driver):** it works. Faster speeds
+failed, and 25 RPM worked. Half or full step, acceleration and the tape-mark check weren't
+reported.
+
 **2026-12-01, back at the motor (by feel and sound):**
 - **G-code (always A2, 10 us) reached 72,000 RPM/s at 1,500 RPM without skipping.**
   Microstepping wasn't stated (the saved setting was 1/2).

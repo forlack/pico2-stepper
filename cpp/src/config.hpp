@@ -6,6 +6,9 @@ namespace config {
 constexpr unsigned kEnablePin = 2;  // active low
 constexpr unsigned kStepPin = 3;
 constexpr unsigned kDirPin = 4;
+// ULN2003 board (28BYJ-48 motor): IN1-IN4 = GP6-GP9, physical pins 9, 10, 11 and 12.
+constexpr unsigned kCoilPin = 6;
+constexpr unsigned kCoilPins = 4;
 
 // A4988 needs 1 us high and low, DRV8825 needs 1.9 us. 3 us covers both.
 constexpr uint32_t kPulseHighUs = 3;

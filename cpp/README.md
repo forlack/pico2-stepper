@@ -27,6 +27,21 @@ the edges on the real STEP pin. All distances are **microsteps**.
 
 Pins and pulse timing are in `src/config.hpp`.
 
+### 28BYJ-48 on a ULN2003 board instead
+
+| ULN2003 board | Pico 2 | Physical pin |
+|---|---|---|
+| IN1 / IN2 / IN3 / IN4 | GP6 / GP7 / GP8 / GP9 | 9 / 10 / 11 / 12 |
+| − (GND) | GND | 13 |
+| + (5 V) | a separate 5 V supply, not the Pico | |
+
+Choose **28BYJ-48 + ULN2003** under Driver in the dashboard (or send
+`driver uln2003 half|full`). The Pico then loads only that driver's PIO program, and none
+of the A4988 ones. EN stays high, and STEP and DIR stay low. "Enable driver" powers the
+coils, and "Disable" turns them off. One turn is about 4,076 half steps or 2,038 full
+steps, because the gearbox is 63.68:1, not 64:1. Single moves need A2 (the dashboard
+always uses it).
+
 ## Microstep switches
 
 **On this driver board, the DIP switch is fitted backwards.** Follow the board's

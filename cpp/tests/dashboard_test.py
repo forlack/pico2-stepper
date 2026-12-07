@@ -24,7 +24,7 @@ class FakePico:
         self.leftover = leftover  # half-typed command from another program
         self.commands, self.silent, self.reject = [], False, None
         self.params = dict(speed=800.0, accel=1600.0, start=80.0, batch_us=2000, queue_us=20000,
-                           limit_us=10.0, a2=0)
+                           limit_us=10.0, a2=0, driver="a4988", coils="half")
         self.enabled = self.moving = self.never_stops = False
         self.position, self.target, self.result = 0, 0, "none"
         # Joined moves. Like the Pico, it refuses a line that doesn't fit in its queue.
@@ -123,7 +123,13 @@ class FakePico:
             if args[0] == self.reject:
                 return self.out(type="error", message="rejected")
             self.params[args[0]] = float(args[1])
-        if cmd in ("set", "params"):
+        if cmd == "driver":
+            if self.enabled or self.moving:
+                return self.out(type="error", message="disable the driver first")
+            self.params["driver"] = args[0]
+            if args[0] == "uln2003":
+                self.params["coils"] = args[1]
+        if cmd in ("set", "params", "driver"):
             return self.out(type="params", **self.params)
         if cmd == "disable" and self.moving:
             return self.out(type="error", message="moving")
@@ -533,6 +539,43 @@ def main():
     for text in ("broken", "[]", '{"microsteps": 5}'):
         dashboard.CONFIG.write_text(text)
         assert app._load_microsteps() == 4
+
+    # 28BYJ-48 on a ULN2003: the Pico is told, and one turn is 4,076 half steps.
+    fake = FakePico()
+    root, app = open_app(fake)
+    assert not fake.sent("driver")  # the Pico already has the A4988
+    app.driver_choice.set("28BYJ-48 + ULN2003")
+    app.driver_box.event_generate("<<ComboboxSelected>>")
+    pump(root, lambda: fake.params["driver"] == "uln2003")
+    assert fake.params["coils"] == "half" and app.microstep_choice.get() == "Half step"
+    assert abs(app.steps_per_turn - 4075.7728) < 1e-6
+    assert app.microstep_label.cget("text") == "Stepping"
+    app.enable()
+    pump(root, lambda: app.status["enabled"] and app.driver_box.instate(["disabled"]))
+    app.unit.set("turns")
+    app.distance.set("1")
+    app.start_move(1)
+    pump(root, lambda: fake.sent("move"))
+    assert fake.sent("move") == ["move 4076"]
+    close(root, app)
+    # A reset Pico starts with the A4988, so the dashboard sets the driver again.
+    fake = FakePico()
+    root, app = open_app(fake)
+    pump(root, lambda: fake.params["driver"] == "uln2003")
+    assert app.uln and app.microsteps == 2
+    app.microstep_choice.set("Full step")
+    app.change_microsteps()
+    pump(root, lambda: fake.params["coils"] == "full")
+    assert abs(app.steps_per_turn - 2037.8864) < 1e-6
+    app.driver_choice.set("A4988 (STEP/DIR)")
+    app.change_driver()
+    pump(root, lambda: fake.params["driver"] == "a4988")
+    assert app.microsteps == 4 and app.microstep_choice.get() == "1/4"  # its own setting
+    assert app.microstep_label.cget("text").startswith("Microstepping")
+    close(root, app)
+    root, app = open_app(FakePico())
+    assert not app.uln and app.microsteps == 4
+    close(root, app)
 
     # Older firmware without A2: say so, and keep working.
     fake = FakePico()

@@ -84,3 +84,44 @@ again:
     wait 1 pin 0
     jmp x-- again    ; both outcomes return to the top
 .wrap
+
+; 28BYJ-48 through a ULN2003. Uses no STEP or DIR pins: loaded only in that mode.
+; ISR holds the 8 coil patterns, 4 bits each, and its low 4 bits drive IN1-IN4.
+; A step rotates ISR by one pattern: right by 4 forward, by 28 back.
+; Word 1 = direction | (step count - 1) << 1, word 2 = low delay L, waited BEFORE each step.
+;   step period     = L + 6 cycles
+;   packet overhead = 5 cycles
+; IRQ 0 is set once per step, for step_counter. Start at `top`.
+.program uln_step
+back:
+    mov y, osr
+back_wait:
+    jmp y-- back_wait
+    in isr, 28
+    mov pins, isr
+    irq set 0
+    jmp x-- back          ; the last step falls through to top
+.wrap_target
+public top:
+    pull block
+    out y, 1
+    out x, 31
+    pull block
+    jmp !y back
+forward:
+    mov y, osr
+forward_wait:
+    jmp y-- forward_wait
+    in isr, 4
+    mov pins, isr
+    irq set 0
+    jmp x-- forward
+.wrap
+
+; Counts uln_step's steps, on the same PIO. X counts down from 0xffffffff.
+.program step_counter
+.wrap_target
+again:
+    wait 1 irq 0          ; also clears the flag
+    jmp x-- again         ; both outcomes return to the top
+.wrap

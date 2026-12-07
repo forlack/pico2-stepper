@@ -4,3 +4,9 @@ __pycache__/
 *.pyc
 # Full flash dump from before the first C++ flash. Kept on disk only.
 backups/
+
+# Build output and dependencies
+node_modules/
+.venv/
+.env
+.DS_Store

@@ -25,6 +25,8 @@ public:
           merged_(clock_hz, overhead_cycles) {}
 
     void set_min_period(uint32_t cycles) { min_period_ = cycles; }
+    // The pulse generator can change between moves (A4988 or ULN2003 programs).
+    void set_overhead(uint32_t cycles) { overhead_ = cycles; merged_.set_overhead(cycles); }
     void begin(uint32_t steps, const MotionParams& params);
     bool next(Packet& out);    // false once the move is fully planned
     void decelerate_to_stop(); // shorten the move to its braking distance

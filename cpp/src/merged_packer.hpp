@@ -21,6 +21,7 @@ public:
     MergedPacker(uint32_t clock_hz, uint32_t overhead_cycles)
         : clock_(clock_hz), overhead_(overhead_cycles) {}
 
+    void set_overhead(uint32_t cycles) { overhead_ = cycles; }  // only between moves
     // accel 0 = constant speed. start_speed must not be above speed.
     void begin(uint32_t steps, double start_speed, double speed, double accel,
                double limit_us, uint32_t min_period_cycles);

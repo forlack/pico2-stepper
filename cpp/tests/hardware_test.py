@@ -51,6 +51,8 @@ def main():
     pico = Pico(sys.argv[1] if len(sys.argv) > 1 else find_port())
     status = pico.ok("status")
     assert not status["enabled"] and not status["moving"], status
+    pico.ok("dry off")
+    pico.ok("driver a4988")  # these tests are for the STEP/DIR programs
     assert pico.send("move 10")["type"] == "error", "move must be refused while disabled"
     assert pico.send("bench 100 1000")["type"] == "error", "bench must be refused unless dry"
     assert pico.send("bench 3 1000 fast")["type"] == "error", "fast must be refused unless dry"
