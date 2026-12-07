@@ -21,9 +21,8 @@ FULL_STEPS_PER_TURN = 200
 MICROSTEPS = {"Full step": 1, "1/2": 2, "1/4": 4, "1/8": 8, "1/16": 16, "1/32": 32}
 # The Pico loads only the chosen driver's PIO programs.
 DRIVERS = {"A4988 (STEP/DIR)": "a4988", "28BYJ-48 + ULN2003": "uln2003"}
-# The 28BYJ-48's gearbox is 63.68395:1, not 64:1, so one turn is about 2,037.9 full steps
-# (4,075.8 half steps), not 2,048.
-BYJ_FULL_STEPS_PER_TURN = 32 * 63.68395
+# Calibration for our 28BYJ-48 output shaft.
+BYJ_FULL_STEPS_PER_TURN = 2050
 COIL_MODES = {"Full step": 1, "Half step": 2}
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "stepper-dashboard.json"
 MAX_MOVE = 1_000_000_000
@@ -45,8 +44,8 @@ SETTINGS = [
 FIXED_SETTINGS = {"a2": 1, "queue_us": 20000}
 # G-code limits, in real units, so they don't depend on microstepping.
 GCODE_SETTINGS = [
-    ("max_speed", "Max speed (mm/s)", 450),
-    ("max_accel", "Max acceleration (mm/s²)", 600),
+    ("max_rpm", "Max speed (RPM)", 900),
+    ("max_rpm_s", "Max acceleration (RPM/s)", 1200),
     ("mm_per_turn", "mm per turn (motor)", 30),
 ]
 MAX_LINE = 90  # the Pico's limit for a command is just over this
@@ -206,6 +205,12 @@ class App:
         self.microsteps = self._load_microsteps()
         saved = self._load_config().get("gcode")
         saved = saved if isinstance(saved, dict) else {}
+        try:  # older settings were in mm/s and mm/s²
+            if "max_rpm" not in saved:
+                saved["max_rpm"] = saved["max_speed"] * 60 / saved["mm_per_turn"]
+                saved["max_rpm_s"] = saved["max_accel"] * 60 / saved["mm_per_turn"]
+        except (KeyError, TypeError, ZeroDivisionError):
+            pass
         self.gcode_vars = {}
         for name, _label, default in GCODE_SETTINGS:
             value = saved.get(name)
@@ -278,7 +283,9 @@ class App:
         config["driver"] = self.driver
         config["coil_steps" if self.uln else "microsteps"] = self.microsteps
         try:
-            config["gcode"] = {**self.read_limits(), "cores": int(self.cores.get())}
+            limits = self.read_limits()
+            config["gcode"] = {**{name: limits[name] for name, *_ in GCODE_SETTINGS},
+                               "cores": int(self.cores.get())}
         except ValueError:
             pass  # keep the last good ones
         try:
@@ -851,7 +858,8 @@ class App:
     # ---- G-code ----
 
     def read_limits(self):
-        """Return the G-code limits, or raise ValueError with a message."""
+        """Return the G-code limits, or raise ValueError with a message. The boxes are in RPM
+        and RPM/s, and max_speed (mm/s) and max_accel (mm/s²) are worked out from them."""
         values = {}
         for name, label, _default in GCODE_SETTINGS:
             try:
@@ -862,12 +870,14 @@ class App:
                 raise ValueError(f"{label}: must be more than 0")
         if not 0.01 <= values["mm_per_turn"] <= 10000:
             raise ValueError("mm per turn: must be between 0.01 and 10,000")
-        per_mm = self.steps_per_turn / values["mm_per_turn"]
-        for name, label, most in (("max_speed", "Max speed", gcode.PICO_MAX_SPEED),
-                                  ("max_accel", "Max acceleration", gcode.PICO_MAX_ACCEL)):
-            if not 1 <= values[name] * per_mm <= most:
-                raise ValueError(f"{label}: must be between {1 / per_mm:,.4g} and "
-                                 f"{most / per_mm:,.6g} at {self._microstep_name()}")
+        values["max_speed"] = values["max_rpm"] * values["mm_per_turn"] / 60
+        values["max_accel"] = values["max_rpm_s"] * values["mm_per_turn"] / 60
+        per_rpm = self.steps_per_turn / 60  # microsteps/s at 1 RPM
+        for name, label, most in (("max_rpm", "Max speed", gcode.PICO_MAX_SPEED),
+                                  ("max_rpm_s", "Max acceleration", gcode.PICO_MAX_ACCEL)):
+            if not 1 <= values[name] * per_rpm <= most:
+                raise ValueError(f"{label}: must be between {1 / per_rpm:,.4g} and "
+                                 f"{most / per_rpm:,.6g} at {self._microstep_name()}")
         return values
 
     def _show_gcode_limits(self):
@@ -878,10 +888,11 @@ class App:
                 label.configure(text="")
             return
         per_turn = limits["mm_per_turn"]
-        self.gcode_rates["max_speed"].configure(
-            text=f"{limits['max_speed'] * 60 / per_turn:,.0f} RPM  (F{limits['max_speed'] * 60:,.0f})")
-        self.gcode_rates["max_accel"].configure(
-            text=f"{limits['max_accel'] * 60 / per_turn:,.0f} RPM/s")
+        per_rpm = self.steps_per_turn / 60
+        self.gcode_rates["max_rpm"].configure(
+            text=f"{limits['max_rpm'] * per_rpm:,.0f} µsteps/s  (F{limits['max_speed'] * 60:,.0f})")
+        self.gcode_rates["max_rpm_s"].configure(
+            text=f"{limits['max_rpm_s'] * per_rpm:,.0f} µsteps/s²")
         self.gcode_rates["mm_per_turn"].configure(
             text=f"{self.steps_per_turn / per_turn:,.2f} microsteps/mm")
 

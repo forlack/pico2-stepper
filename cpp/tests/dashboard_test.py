@@ -206,17 +206,17 @@ def test_gcode():
     assert not fake.sent("join") and app.gcode_run is None
 
     # Limits can be changed and are checked and saved. Bad ones aren't saved.
-    assert app.gcode_rates["max_speed"].cget("text") == "900 RPM  (F27,000)"
-    app.gcode_vars["max_speed"].set("100")
-    assert app.gcode_rates["max_speed"].cget("text") == "200 RPM  (F6,000)"
+    assert app.gcode_rates["max_rpm"].cget("text") == "12,000 µsteps/s  (F27,000)"
+    app.gcode_vars["max_rpm"].set("200")
+    assert app.gcode_rates["max_rpm"].cget("text") == "2,667 µsteps/s  (F6,000)"
     set_text(app, "G1 X3000 F99999")
     app.check_gcode()
     saved = json.loads(dashboard.CONFIG.read_text())
-    assert saved["gcode"] == dict(max_speed=100, max_accel=600, mm_per_turn=30, cores=1)
+    assert saved["gcode"] == dict(max_rpm=200, max_rpm_s=1200, mm_per_turn=30, cores=1)
     assert saved["microsteps"] == 4 and "100.0 mm/s (200 RPM)" in result()
-    for name, value in (("max_speed", "0"), ("max_speed", "nan"), ("max_speed", "abc"),
-                        ("max_speed", "5626"), ("max_accel", "-1"), ("max_accel", "75001"),
-                        ("mm_per_turn", "0"), ("mm_per_turn", "inf"), ("max_accel", "")):
+    for name, value in (("max_rpm", "0"), ("max_rpm", "nan"), ("max_rpm", "abc"),
+                        ("max_rpm", "11251"), ("max_rpm_s", "-1"), ("max_rpm_s", "150001"),
+                        ("mm_per_turn", "0"), ("mm_per_turn", "inf"), ("max_rpm_s", "")):
         old = app.gcode_vars[name].get()
         app.gcode_vars[name].set(value)
         assert app.check_gcode() is None, (name, value)
@@ -320,7 +320,7 @@ def test_gcode():
     fake = FakePico()
     fake.position = 400
     root, app = open_app(fake)
-    assert app.gcode_vars["max_speed"].get() == "100" and app.cores.get() == "2"  # saved
+    assert app.gcode_vars["max_rpm"].get() == "200" and app.cores.get() == "2"  # saved
     set_text(app, "G91\n" + "G0 X1\n" * 300)
     app.test_run.set(True)
     app._refresh()
@@ -364,7 +364,7 @@ def test_gcode():
     close(root, app)
     dashboard.CONFIG.write_text('{"gcode": {"max_speed": "x", "max_accel": -1, "mm_per_turn": true, "cores": 7}}')
     root, app = open_app(FakePico())
-    assert [v.get() for v in app.gcode_vars.values()] == ["450", "600", "30"]
+    assert [v.get() for v in app.gcode_vars.values()] == ["900", "1200", "30"]
     assert app.cores.get() == "1"
     close(root, app)
     dashboard.CONFIG.unlink()
@@ -540,7 +540,7 @@ def main():
         dashboard.CONFIG.write_text(text)
         assert app._load_microsteps() == 4
 
-    # 28BYJ-48 on a ULN2003: the Pico is told, and one turn is 4,076 half steps.
+    # 28BYJ-48 on a ULN2003: the Pico is told, and one turn is 4,100 half steps.
     fake = FakePico()
     root, app = open_app(fake)
     assert not fake.sent("driver")  # the Pico already has the A4988
@@ -548,7 +548,7 @@ def main():
     app.driver_box.event_generate("<<ComboboxSelected>>")
     pump(root, lambda: fake.params["driver"] == "uln2003")
     assert fake.params["coils"] == "half" and app.microstep_choice.get() == "Half step"
-    assert abs(app.steps_per_turn - 4075.7728) < 1e-6
+    assert app.steps_per_turn == 4100
     assert app.microstep_label.cget("text") == "Stepping"
     app.enable()
     pump(root, lambda: app.status["enabled"] and app.driver_box.instate(["disabled"]))
@@ -556,7 +556,7 @@ def main():
     app.distance.set("1")
     app.start_move(1)
     pump(root, lambda: fake.sent("move"))
-    assert fake.sent("move") == ["move 4076"]
+    assert fake.sent("move") == ["move 4100"]
     close(root, app)
     # A reset Pico starts with the A4988, so the dashboard sets the driver again.
     fake = FakePico()
@@ -566,7 +566,10 @@ def main():
     app.microstep_choice.set("Full step")
     app.change_microsteps()
     pump(root, lambda: fake.params["coils"] == "full")
-    assert abs(app.steps_per_turn - 2037.8864) < 1e-6
+    assert app.steps_per_turn == 2050
+    app.unit.set("turns")
+    app.distance.set("5")
+    assert app.read_inputs(1)[1] == 10250
     app.driver_choice.set("A4988 (STEP/DIR)")
     app.change_driver()
     pump(root, lambda: fake.params["driver"] == "a4988")
