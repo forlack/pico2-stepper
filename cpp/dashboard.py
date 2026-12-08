@@ -19,8 +19,10 @@ import gcode
 
 FULL_STEPS_PER_TURN = 200
 MICROSTEPS = {"Full step": 1, "1/2": 2, "1/4": 4, "1/8": 8, "1/16": 16, "1/32": 32}
-# The Pico loads only the chosen driver's PIO programs.
-DRIVERS = {"A4988 (STEP/DIR)": "a4988", "28BYJ-48 + ULN2003": "uln2003"}
+# The Pico loads only the chosen driver's PIO programs. The bipolar 28BYJ-48 (centre tap
+# cut) runs on the A4988, so to the Pico it is the A4988; only steps per turn differ.
+DRIVERS = {"A4988 (STEP/DIR)": "a4988", "28BYJ-48 + ULN2003": "uln2003",
+           "28BYJ-48 bipolar + A4988": "byj_a4988"}
 # Our 28BYJ-48s: 32 steps x an exact 64:1 gearbox. Some batches are 63.68:1 (2,037.9).
 BYJ_FULL_STEPS_PER_TURN = 2048
 COIL_MODES = {"Full step": 1, "Half step": 2}
@@ -236,8 +238,12 @@ class App:
         return self.driver == "uln2003"
 
     @property
+    def byj(self):
+        return self.driver in ("uln2003", "byj_a4988")
+
+    @property
     def steps_per_turn(self):
-        return (BYJ_FULL_STEPS_PER_TURN if self.uln else FULL_STEPS_PER_TURN) * self.microsteps
+        return (BYJ_FULL_STEPS_PER_TURN if self.byj else FULL_STEPS_PER_TURN) * self.microsteps
 
     @property
     def step_options(self):
@@ -329,7 +335,11 @@ class App:
         self.microstep_choice.set(self._microstep_name())
         self.microstep_label.configure(text=self._step_label())
         self.send(self.driver_command())
-        if self.uln:
+        if self.driver == "byj_a4988":
+            self.log(f"Driver: bipolar 28BYJ-48 (centre tap cut) on the A4988, "
+                     f"{self._microstep_name()} microstepping ({self.steps_per_turn:,} per turn). "
+                     "Set the current limit to about 100-150 mA. Click Zero position.")
+        elif self.uln:
             stepping = self._microstep_name().lower()
             self.log(f"Driver: 28BYJ-48 on a ULN2003, IN1-IN4 on GP6-GP9, {stepping} "
                      f"({self.steps_per_turn:,.6g} per turn). The A4988 programs are "

@@ -41,6 +41,25 @@ of the A4988 ones. EN stays high, and STEP and DIR stay low. "Enable driver" pow
 coils, and "Disable" turns them off. The dashboard uses 2,048 full steps or 4,096 half
 steps per output turn. Single moves need A2 (the dashboard always uses it).
 
+### 28BYJ-48 as a bipolar motor on the A4988
+
+Cut the PCB trace under the motor's blue cover that joins the red centre tap to both
+coils. Red then reads open to every wire, and each coil reads about 100 Ω.
+
+| 28BYJ-48 wire | A4988 |
+|---|---|
+| Orange / Pink (one coil) | 1A / 1B |
+| Yellow / Blue (the other coil) | 2A / 2B |
+| Red | not connected |
+
+Pololu-style boards run 2B, 2A, 1A, 1B down the side, and the motor's own connector
+order (blue, pink, yellow, orange) splits the coils wrongly: either mistake makes the
+motor buzz and click in place. Swap the two wires of one coil to reverse it. Choose
+**28BYJ-48 bipolar + A4988** in the dashboard: the Pico gets `driver a4988`, and a turn
+is 2,048 full steps times the microstepping. Set the current limit to about 100 mA
+(Vref = I × 8 × Rsense, 0.08 V with R100 sense resistors). Above about 120 mA the
+driver never limits the current at 12 V, and the motor gets hot.
+
 ## Microstep switches
 
 **On this driver board, the DIP switch is fitted backwards.** Follow the board's

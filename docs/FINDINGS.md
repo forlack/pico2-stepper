@@ -2,6 +2,12 @@
 
 ## Motor results (by observation)
 
+**2026-12-07, 28BYJ-48 as a bipolar motor on the A4988 (12 V):** after the centre-tap
+cut and with the coils paired correctly, it reached 55 RPM, against 25-30 on the ULN2003.
+It clicked at the same point each turn until the user turned the gears by hand, then ran
+smoothly. With the current limit still at a high (NEMA) setting it got very hot; a lower
+limit (about 100 mA) was suggested but not yet tested.
+
 **2026-12-06, 28BYJ-48 on a ULN2003:** 25 RPM worked, and faster attempts failed. The
 stepping mode and acceleration for that speed test were unrecorded. In a separate
 five-turn full-step move at the original calibration of about 2,038 steps per turn,

@@ -575,9 +575,15 @@ def main():
     pump(root, lambda: fake.params["driver"] == "a4988")
     assert app.microsteps == 4 and app.microstep_choice.get() == "1/4"  # its own setting
     assert app.microstep_label.cget("text").startswith("Microstepping")
+    # The bipolar 28BYJ-48 runs on the A4988, with the A4988's microstepping.
+    app.driver_choice.set("28BYJ-48 bipolar + A4988")
+    app.change_driver()
+    assert fake.params["driver"] == "a4988" and app.steps_per_turn == 2048 * 4
     close(root, app)
-    root, app = open_app(FakePico())
-    assert not app.uln and app.microsteps == 4
+    fake = FakePico()
+    root, app = open_app(fake)
+    assert app.driver == "byj_a4988" and not app.uln and app.microsteps == 4
+    assert not fake.sent("driver")  # the Pico already has the A4988
     close(root, app)
 
     # Older firmware without A2: say so, and keep working.
