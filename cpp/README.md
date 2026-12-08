@@ -60,6 +60,15 @@ is 2,048 full steps times the microstepping. Set the current limit to about 100 
 (Vref = I × 8 × Rsense, 0.08 V with R100 sense resistors). Above about 120 mA the
 driver never limits the current at 12 V, and the motor gets hot.
 
+### Two motors: X/Y mode
+
+X is the 28BYJ-48 on the ULN2003 (GP6-GP9) and Y is on the A4988 (GP2-GP4), wired as
+above at the same time. For now that's the only pairing, because each driver has its own
+pins. In the dashboard, set **Driver** to 28BYJ-48 + ULN2003, then choose a **Y driver**
+and its microstepping. Move then has an axis choice, and G-code takes X and Y.
+
+It has run on the motors and works (2026-12-07).
+
 ## Microstep switches
 
 **On this driver board, the DIP switch is fitted backwards.** Follow the board's
@@ -158,7 +167,7 @@ the end, Stop, or late moves. They always use A2, with the `accel`, `limit_us` a
 settings. The `speed`, `start` and `a2` settings aren't used.
 
     join begin               # or give an acceleration: join begin 50000
-    j 400 8000 400 8000      # up to 16 moves: STEPS SPEED. Lines must be under 96 characters
+    j 400 8000 400 8000      # up to 16 moves: STEPS SPEED. Lines must be under 256 characters
     join end                 # no more moves
 
 Replies include `free_moves`, the space left out of 256. Don't send more moves than that, or
@@ -166,6 +175,18 @@ the whole line is refused. Motion starts when the queue is full, 100 ms after th
 `join end`. `set cores 2` uses both cores, but one is best for one motor (the default).
 **Send any command at least once a second, or the motor stops** (`host_timeout`). Single
 moves don't have this timeout. G-code (joined moves) has run on a motor and works.
+
+**X/Y mode** (`xy on half|full`, with the driver off) unloads the one-motor PIO programs
+and runs both motors along one path. Only joined moves work there:
+
+    join begin 20000 0.5     # ACCEL, then Y_WEIGHT: X microsteps per Y microstep of travel
+    j 4096 8192 1365         # up to 8 moves: DX DY SPEED. Lines must be under 256 characters
+    join end
+
+Speed and acceleration are along the path, in X microsteps. With Y_WEIGHT set from the
+microsteps per mm of each axis, they work out as real mm/s, and corners are right.
+`set corner N` is the speed through a 90 degree corner, in the same units. `status`
+gives `position` (X) and `position_y`. `xy off` goes back to one motor, on the A4988.
 
 ### Dashboard
 
@@ -191,7 +212,8 @@ the queue is. The Pico always reserves 1,024 bytes for the queue (128 batches of
 
 #### G-code
 
-Type it in or open a file, then click **Check** and **Run**. X is the only axis.
+Type it in or open a file, then click **Check** and **Run**. X is the only axis, unless
+a Y driver is set (X/Y mode).
 
 | Code | What it does |
 |---|---|
@@ -208,6 +230,9 @@ Type it in or open a file, then click **Check** and **Run**. X is the only axis.
   commands, so you can try files for bigger machines.
 - Run needs the driver on. **Test run** needs it off, and the motor won't move.
 - At 30 mm per turn, `F1000` is 33 RPM and `F45000` is 1,500 RPM. Use 1/16 for short lines.
+- **X/Y mode:** X and Y each have a max speed and mm per turn. Each move is slowed so
+  neither axis goes over its own, and the acceleration is the lower of the two. Corners
+  are taken at up to 5 mm/s.
 
 ### Terminal
 
@@ -222,6 +247,7 @@ Type it in or open a file, then click **Check** and **Run**. X is the only axis.
 | `move_const N` | Move at `speed` with no ramp. Can stall the motor |
 | `bench PERIOD STEPS` | Speed test, one step every PERIOD clock cycles. Needs `dry on` |
 | `join begin` / `j ...` / `join end` | Joined moves (see above) |
+| `xy on half\|full` / `xy off` | Two motors (X: ULN2003, Y: A4988), or back to one. Driver off |
 | `stop` | Ramp down to a stop, once the queued packets have run |
 | `abort` | Stop pulses now. Position becomes uncertain; the driver stays on |
 | `set NAME VALUE` | `speed`, `accel`, `start`, `batch_us`, `queue_us`, `a2`, `limit_us`. Applies to the next move |

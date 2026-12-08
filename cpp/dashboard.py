@@ -26,6 +26,11 @@ DRIVERS = {"A4988 (STEP/DIR)": "a4988", "28BYJ-48 + ULN2003": "uln2003",
 # Our 28BYJ-48s: 32 steps x an exact 64:1 gearbox. Some batches are 63.68:1 (2,037.9).
 BYJ_FULL_STEPS_PER_TURN = 2048
 COIL_MODES = {"Full step": 1, "Half step": 2}
+# X/Y mode: for now X is the 28BYJ-48 on the ULN2003 (GP6-GP9) and Y is on the A4988
+# (GP2-GP4), because those are the pins each driver uses. A config file could change that.
+Y_DRIVERS = {"None (one motor)": None, "28BYJ-48 bipolar + A4988": "byj_a4988",
+             "A4988 (STEP/DIR)": "a4988"}
+CORNER_MM_S = 5  # X/Y G-code: speed through a 90 degree corner, as Klipper's default
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "stepper-dashboard.json"
 MAX_MOVE = 1_000_000_000
 POLL_MS = 150
@@ -49,8 +54,14 @@ GCODE_SETTINGS = [
     ("max_rpm", "Max speed (RPM)", 900),
     ("max_rpm_s", "Max acceleration (RPM/s)", 1200),
     ("mm_per_turn", "mm per turn (motor)", 30),
+    ("y_max_rpm", "Y max speed (RPM)", 50),      # X/Y mode only
+    ("y_mm_per_turn", "Y mm per turn", 30),      # X/Y mode only
 ]
-MAX_LINE = 90  # the Pico's limit for a command is just over this
+Y_GCODE_SETTINGS = ("y_max_rpm", "y_mm_per_turn")
+X_LABELS = {"max_rpm": "X max speed (RPM)", "mm_per_turn": "X mm per turn",
+            "max_rpm_s": "Max acceleration (RPM/s, both)"}
+MAX_LINE = 90      # older firmware's limit for a command is just over this
+MAX_XY_LINE = 200  # X/Y firmware takes up to 255
 RPM_SETTINGS = {"speed": "µsteps/s", "accel": "µsteps/s²", "start": "µsteps/s"}
 
 # These match the firmware (pio_batch_stepper.hpp).
@@ -126,7 +137,7 @@ class Link:
         # Another program may have left a half-typed command on the Pico, and a
         # plain newline would run it. An over-long line is always rejected, and
         # its error reply marks where our own replies begin.
-        self.serial.write(b"#" * 120 + b"\n")
+        self.serial.write(b"#" * 300 + b"\n")  # the firmware takes up to 255
 
     def _read(self):
         buffer = b""
@@ -164,8 +175,9 @@ class Link:
 class GcodeRun:
     """A running program. Stop, Abort, errors and disconnects all end it."""
 
-    def __init__(self, program, accel, test):
-        self.program, self.accel, self.test = program, accel, test
+    def __init__(self, program, accel, test, xy=False):
+        self.program, self.accel, self.test, self.xy = program, accel, test, xy
+        self.weight = 1.0        # X/Y: X microsteps per Y microstep
         self.state = "settings"  # then "moving" and "pausing", for each job
         self.stopping = False    # once true, never send another move
         self.job = 0
@@ -179,11 +191,11 @@ class GcodeRun:
         """The next moves as one command, or None. Never more than the Pico has room for."""
         moves = self.program.jobs[self.job].moves
         line, count = "j", 0
-        while (self.sent + count < len(moves) and count < 16
+        while (self.sent + count < len(moves) and count < (8 if self.xy else 16)
                and count < self.free - self.unanswered):
-            steps, speed = moves[self.sent + count]
-            more = f"{line} {steps} {speed:.7g}"
-            if len(more) > MAX_LINE:
+            *steps, speed = moves[self.sent + count]
+            more = f"{line} {' '.join(map(str, steps))} {speed:.7g}"
+            if len(more) > (MAX_XY_LINE if self.xy else MAX_LINE):
                 break
             line, count = more, count + 1
         self.sent += count
@@ -205,6 +217,8 @@ class App:
         self.vars = {name: tk.StringVar() for name, *_ in SETTINGS}
         self.driver = self._load_driver()
         self.microsteps = self._load_microsteps()
+        self.y_driver = self._load_y_driver()
+        self.y_microsteps = self._load_a4988_microsteps()
         saved = self._load_config().get("gcode")
         saved = saved if isinstance(saved, dict) else {}
         try:  # older settings were in mm/s and mm/s²
@@ -223,7 +237,16 @@ class App:
         self.test_run = tk.BooleanVar(value=False)
         self.microstep_choice = tk.StringVar(value=self._microstep_name())
         self.driver_choice = tk.StringVar(value=self._driver_name())
+        self.y_driver_choice = tk.StringVar(
+            value=next(name for name, value in Y_DRIVERS.items() if value == self.y_driver))
+        self.y_microstep_choice = tk.StringVar(
+            value=next(name for name, value in MICROSTEPS.items() if value == self.y_microsteps))
+        self.move_axis = tk.StringVar(value="X")
         self._build()
+        # Keep this size: otherwise Tk resizes the window to fit every change of text.
+        # Rows with weight (the log and the G-code editor) take up any difference.
+        root.update_idletasks()
+        root.geometry(f"{root.winfo_reqwidth()}x{root.winfo_reqheight()}")
         root.protocol("WM_DELETE_WINDOW", lambda: self.begin_shutdown(root.destroy))
         root.bind("<Escape>", lambda _event: self.abort())
         self._refresh()
@@ -249,7 +272,21 @@ class App:
     def step_options(self):
         return COIL_MODES if self.uln else MICROSTEPS
 
+    @property
+    def xy(self):
+        return self.y_driver is not None
+
+    @property
+    def y_steps_per_turn(self):
+        return (BYJ_FULL_STEPS_PER_TURN if self.y_driver == "byj_a4988"
+                else FULL_STEPS_PER_TURN) * self.y_microsteps
+
+    def axis_steps_per_turn(self, axis):
+        return self.y_steps_per_turn if axis == "Y" else self.steps_per_turn
+
     def driver_command(self):
+        if self.xy:
+            return f"xy on {'half' if self.microsteps == 2 else 'full'}"
         if self.uln:
             return f"driver uln2003 {'half' if self.microsteps == 2 else 'full'}"
         return "driver a4988"
@@ -270,6 +307,15 @@ class App:
         value = self._load_config().get("driver")
         return value if value in DRIVERS.values() else "a4988"
 
+    def _load_y_driver(self):
+        value = self._load_config().get("y_driver")
+        # X/Y needs X on the ULN2003 for now
+        return value if value in Y_DRIVERS.values() and self.driver == "uln2003" else None
+
+    def _load_a4988_microsteps(self):
+        value = self._load_config().get("microsteps")
+        return value if type(value) is int and value in MICROSTEPS.values() else 4
+
     def _load_config(self):
         try:
             config = json.loads(CONFIG.read_text())
@@ -281,13 +327,15 @@ class App:
         if self.uln:
             value = self._load_config().get("coil_steps")
             return value if type(value) is int and value in COIL_MODES.values() else 2
-        value = self._load_config().get("microsteps")
-        return value if type(value) is int and value in MICROSTEPS.values() else 4
+        return self._load_a4988_microsteps()
 
     def _save_config(self):
         config = self._load_config()
         config["driver"] = self.driver
         config["coil_steps" if self.uln else "microsteps"] = self.microsteps
+        config["y_driver"] = self.y_driver
+        if self.xy:
+            config["microsteps"] = self.y_microsteps
         try:
             limits = self.read_limits()
             config["gcode"] = {**{name: limits[name] for name, *_ in GCODE_SETTINGS},
@@ -327,6 +375,11 @@ class App:
         if not self.driver_box.instate(["!disabled"]):
             self.driver_choice.set(self._driver_name())
             return
+        if self.xy:
+            self.driver_choice.set(self._driver_name())
+            self.log("X/Y mode needs X on the 28BYJ-48 + ULN2003 for now. Set Y driver to "
+                     "None first.")
+            return
         old = self.steps_per_turn
         self._save_config()  # keeps this driver's stepping
         self.driver = new
@@ -349,6 +402,68 @@ class App:
             self.log(f"Driver: A4988 (STEP/DIR), {self._microstep_name()} microstepping "
                      f"({self.steps_per_turn:,} per turn). Click Zero position.")
         self._steps_per_turn_changed(old)
+
+    def change_y_driver(self):
+        new = Y_DRIVERS[self.y_driver_choice.get()]
+        name = next(n for n, v in Y_DRIVERS.items() if v == self.y_driver)
+        if new == self.y_driver:
+            return
+        if not self.y_driver_box.instate(["!disabled"]):
+            self.y_driver_choice.set(name)
+            return
+        if new and self.driver != "uln2003":
+            self.y_driver_choice.set(name)
+            self.log("X/Y mode needs X on the 28BYJ-48 + ULN2003 for now, because Y uses the "
+                     "A4988's pins. Choose that X driver first.")
+            return
+        self.y_driver = new
+        if new is None:
+            self.send("xy off")
+            self.send(self.driver_command())
+            self.log("One motor again: the 28BYJ-48 on the ULN2003.")
+        else:
+            self.send(self.driver_command())
+            self.log(f"X/Y mode: X is the 28BYJ-48 on the ULN2003 (GP6-GP9, "
+                     f"{self.steps_per_turn:,} per turn). Y is the {self.y_driver_choice.get()} "
+                     f"(GP2-GP4, {self.y_microstep_choice.get()} microstepping, "
+                     f"{self.y_steps_per_turn:,} per turn). Click Zero position.")
+        self._show_axes()
+        self._steps_per_turn_changed(self.steps_per_turn)
+
+    def change_y_microsteps(self):
+        new = MICROSTEPS[self.y_microstep_choice.get()]
+        if new == self.y_microsteps:
+            return
+        if not self.y_microstep_box.instate(["!disabled"]):
+            self.y_microstep_choice.set(
+                next(n for n, v in MICROSTEPS.items() if v == self.y_microsteps))
+            return
+        self.y_microsteps = new
+        self.log(f"Y microstepping is now {self.y_microstep_choice.get()} "
+                 f"({self.y_steps_per_turn:,} per turn). The switches must match. Click Zero "
+                 "position, because the old count used the old setting.")
+        self._steps_per_turn_changed(self.steps_per_turn)
+
+    def _show_axes(self):
+        """Shows the Y rows only in X/Y mode, and names X when there are two."""
+        for widget in self.y_widgets:
+            if self.xy:
+                widget.grid()
+            else:
+                widget.grid_remove()
+        self.driver_label.configure(text="X driver" if self.xy else "Driver")
+        self.axis_label.configure(text="Axis" if self.xy else "")
+        for name, label, _default in GCODE_SETTINGS:
+            self.gcode_labels[name].configure(text=X_LABELS.get(name, label) if self.xy else label)
+            if name in Y_GCODE_SETTINGS:
+                for widget in (self.gcode_labels[name], self.gcode_boxes[name], self.gcode_rates[name]):
+                    if self.xy:
+                        widget.grid()
+                    else:
+                        widget.grid_remove()
+        self.gcode_panel.configure(text="G-code (X and Y)" if self.xy else "G-code (X axis)")
+        self.x_only_box.configure(text=("X/Y only: skip other axes, M codes and $ commands" if self.xy
+                                        else "X only: skip other axes, M codes and $ commands"))
 
     def _step_label(self):
         return "Stepping" if self.uln else "Microstepping (must match the switches)"
@@ -418,19 +533,22 @@ class App:
         live = ttk.LabelFrame(main, text="Live", padding=10)
         live.grid(sticky="ew", pady=8)
         live.columnconfigure((0, 1), weight=1, uniform="live")
-        ttk.Label(live, text="Position (microsteps)").grid(row=0, column=0, sticky="w")
-        ttk.Label(live, text="Planned speed (RPM)").grid(row=0, column=1, sticky="w")
-        self.position = ttk.Label(live, style="Big.TLabel")
+        # Fixed widths, so changing numbers never resize the window.
+        self.position_title = ttk.Label(live, text="Position (microsteps)")
+        self.position_title.grid(row=0, column=0, sticky="w")
+        self.speed_title = ttk.Label(live, text="Planned speed (RPM)")
+        self.speed_title.grid(row=0, column=1, sticky="w")
+        self.position = ttk.Label(live, style="Big.TLabel", width=12)
         self.position.grid(row=1, column=0, sticky="w")
-        self.speed = ttk.Label(live, style="Big.TLabel")
+        self.speed = ttk.Label(live, style="Big.TLabel", width=12)
         self.speed.grid(row=1, column=1, sticky="w")
-        self.turns = ttk.Label(live)
+        self.turns = ttk.Label(live, width=30)
         self.turns.grid(row=2, column=0, sticky="w")
-        self.step_rate = ttk.Label(live)
+        self.step_rate = ttk.Label(live, width=30)
         self.step_rate.grid(row=2, column=1, sticky="w")
-        self.state = ttk.Label(live)
+        self.state = ttk.Label(live, width=62)
         self.state.grid(row=3, column=0, columnspan=2, sticky="w", pady=(8, 0))
-        self.queue_label = ttk.Label(live)
+        self.queue_label = ttk.Label(live, width=62)
         self.queue_label.grid(row=4, column=0, columnspan=2, sticky="w")
 
         settings = ttk.LabelFrame(main, text="Settings (sent when you start a move)", padding=10)
@@ -448,7 +566,8 @@ class App:
                 self.vars[name].trace_add("write", lambda *_: self._show_step_rates())
         self._show_limits()
         row = len(SETTINGS)
-        ttk.Label(settings, text="Driver").grid(row=row, column=0, sticky="w", pady=2)
+        self.driver_label = ttk.Label(settings, text="Driver")
+        self.driver_label.grid(row=row, column=0, sticky="w", pady=2)
         self.driver_box = ttk.Combobox(settings, textvariable=self.driver_choice,
                                        values=list(DRIVERS), state="readonly", width=20)
         self.driver_box.grid(row=row, column=1, columnspan=2, padx=8, sticky="w")
@@ -461,8 +580,24 @@ class App:
                                           width=10)
         self.microstep_box.grid(row=row, column=1, padx=8)
         self.microstep_box.bind("<<ComboboxSelected>>", lambda _event: self.change_microsteps())
-        self.turn_label = ttk.Label(settings)
+        self.turn_label = ttk.Label(settings, width=14)
         self.turn_label.grid(row=row, column=2, sticky="w")
+        row += 1
+        ttk.Label(settings, text="Y driver").grid(row=row, column=0, sticky="w", pady=2)
+        self.y_driver_box = ttk.Combobox(settings, textvariable=self.y_driver_choice,
+                                         values=list(Y_DRIVERS), state="readonly", width=20)
+        self.y_driver_box.grid(row=row, column=1, columnspan=2, padx=8, sticky="w")
+        self.y_driver_box.bind("<<ComboboxSelected>>", lambda _event: self.change_y_driver())
+        row += 1
+        y_label = ttk.Label(settings, text="Y microstepping (must match the switches)")
+        y_label.grid(row=row, column=0, sticky="w", pady=2)
+        self.y_microstep_box = ttk.Combobox(settings, textvariable=self.y_microstep_choice,
+                                            values=list(MICROSTEPS), state="readonly", width=10)
+        self.y_microstep_box.grid(row=row, column=1, padx=8)
+        self.y_microstep_box.bind("<<ComboboxSelected>>", lambda _event: self.change_y_microsteps())
+        self.y_turn_label = ttk.Label(settings, width=14)
+        self.y_turn_label.grid(row=row, column=2, sticky="w")
+        self.y_widgets = [y_label, self.y_microstep_box, self.y_turn_label]
 
         move = ttk.LabelFrame(main, text="Move", padding=10)
         move.grid(sticky="ew", pady=8)
@@ -475,6 +610,12 @@ class App:
         ttk.Entry(distance, textvariable=self.distance, width=12).grid(row=0, column=1, padx=8)
         ttk.Combobox(distance, textvariable=self.unit, values=("turns", "microsteps"),
                      state="readonly", width=12).grid(row=0, column=2)
+        self.axis_label = ttk.Label(distance)
+        self.axis_label.grid(row=0, column=4, padx=(12, 4))
+        axis_box = ttk.Combobox(distance, textvariable=self.move_axis, values=("X", "Y"),
+                                state="readonly", width=3)
+        axis_box.grid(row=0, column=5)
+        self.y_widgets.append(axis_box)
         self.estimate = ttk.Label(distance, justify="left")
         distance.columnconfigure(3, weight=1)  # takes the extra width
         self.estimate.grid(row=1, column=0, columnspan=4, sticky="w", pady=(8, 0))
@@ -504,9 +645,10 @@ class App:
         ttk.Label(main, text="Closing this window stops the motor and turns the driver off.",
                   wraplength=480).grid(sticky="w", pady=(8, 0))
 
-        panel = ttk.LabelFrame(outer, text="G-code (X axis)", padding=10)
+        panel = self.gcode_panel = ttk.LabelFrame(outer, text="G-code (X axis)", padding=10)
         panel.grid(row=0, column=1, sticky="nsew", padx=(14, 0))
         self._build_gcode(panel, button)
+        self._show_axes()
 
     def _build_gcode(self, panel, button):
         panel.columnconfigure(0, weight=1)
@@ -514,10 +656,11 @@ class App:
         limits = ttk.Frame(panel)
         limits.grid(row=0, sticky="ew")
         limits.columnconfigure(2, weight=1)
-        self.gcode_rates = {}
+        self.gcode_rates, self.gcode_labels, self.gcode_boxes = {}, {}, {}
         for row, (name, label, _default) in enumerate(GCODE_SETTINGS):
-            ttk.Label(limits, text=label).grid(row=row, column=0, sticky="w", pady=2)
-            box = ttk.Entry(limits, textvariable=self.gcode_vars[name], width=11)
+            self.gcode_labels[name] = ttk.Label(limits, text=label)
+            self.gcode_labels[name].grid(row=row, column=0, sticky="w", pady=2)
+            box = self.gcode_boxes[name] = ttk.Entry(limits, textvariable=self.gcode_vars[name], width=11)
             box.grid(row=row, column=1, padx=8)
             box.bind("<FocusOut>", lambda _event: self._save_config())
             self.gcode_rates[name] = ttk.Label(limits)
@@ -544,8 +687,9 @@ class App:
         self.gcode_text.insert("1.0", "; One turn there and back, starting from X0\n"
                                       "G1 X30 F1000\nG4 P500\nG1 X0\n")
 
-        ttk.Checkbutton(panel, text="X only: skip other axes, M codes and $ commands",
-                        variable=self.x_only, takefocus=False).grid(row=2, sticky="w")
+        self.x_only_box = ttk.Checkbutton(panel, text="X only: skip other axes, M codes and $ commands",
+                                          variable=self.x_only, takefocus=False)
+        self.x_only_box.grid(row=2, sticky="w")
         ttk.Checkbutton(panel, text="Test run: send pulses with the driver off (the motor "
                         "won't move)", variable=self.test_run, takefocus=False,
                         command=self._refresh).grid(row=3, sticky="w")
@@ -615,7 +759,10 @@ class App:
         # Switches should only be changed with the driver off.
         allow(self.microstep_box, idle and not s["enabled"])
         allow(self.driver_box, idle and not s["enabled"])
+        allow(self.y_driver_box, idle and not s["enabled"])
+        allow(self.y_microstep_box, idle and not s["enabled"])
         self.turn_label.configure(text=f"{self.steps_per_turn:,.6g}/turn")
+        self.y_turn_label.configure(text=f"{self.y_steps_per_turn:,.6g}/turn")
         allow(self.back, idle and s["enabled"])
         allow(self.forward, idle and s["enabled"])
         # A test run needs the driver off, and a real one needs it on.
@@ -630,19 +777,35 @@ class App:
             for label in (self.turns, self.step_rate, self.state, self.queue_label):
                 label.configure(text="")
             return
-        self.position.configure(text=f"{s['position']:,}")
         turns = s["position"] / self.steps_per_turn
         try:
             mm = f"   •   X{turns * float(self.gcode_vars['mm_per_turn'].get()):,.3f} mm"
         except ValueError:
             mm = ""
-        self.turns.configure(text=f"{turns:,.3f} turns{mm}")
-        self.speed.configure(text=f"{self.from_pico('speed', s['planned_speed']):,.1f}")
-        self.step_rate.configure(text=f"{s['planned_speed']:,.0f} microsteps/s")
-        used = s["queued_packets"]
-        self.queue_label.configure(text=(
-            f"Queue now: {used} of {RING_BATCHES} batches   •   {used * BATCH_BYTES:,} of "
-            f"{RING_BATCHES * BATCH_BYTES:,} bytes"))
+        if s.get("axes") == "xy" and "position_y" in s:
+            y_turns = s["position_y"] / self.y_steps_per_turn
+            try:
+                y_mm = f"   •   Y{y_turns * float(self.gcode_vars['y_mm_per_turn'].get()):,.3f} mm"
+            except ValueError:
+                y_mm = ""
+            self.position_title.configure(text="X position (microsteps)")
+            self.speed_title.configure(text="Y position (microsteps)")
+            self.position.configure(text=f"{s['position']:,}")
+            self.speed.configure(text=f"{s['position_y']:,}")
+            self.turns.configure(text=f"{turns:,.3f} turns{mm}")
+            self.step_rate.configure(text=f"{y_turns:,.3f} turns{y_mm}")
+            self.queue_label.configure(text=f"Late steps (last segment): {s['late_steps']:,}")
+        else:
+            self.position_title.configure(text="Position (microsteps)")
+            self.speed_title.configure(text="Planned speed (RPM)")
+            self.position.configure(text=f"{s['position']:,}")
+            self.turns.configure(text=f"{turns:,.3f} turns{mm}")
+            self.speed.configure(text=f"{self.from_pico('speed', s['planned_speed']):,.1f}")
+            self.step_rate.configure(text=f"{s['planned_speed']:,.0f} microsteps/s")
+            used = s["queued_packets"]
+            self.queue_label.configure(text=(
+                f"Queue now: {used} of {RING_BATCHES} batches   •   {used * BATCH_BYTES:,} of "
+                f"{RING_BATCHES * BATCH_BYTES:,} bytes"))
         driver = "ON" if s["enabled"] else "off (dry run)" if s["dry"] else "off"
         motion = "moving" if s["moving"] else f"idle (last move: {s['result']})"
         certain = "" if s["position_certain"] else "   •   position uncertain"
@@ -743,8 +906,12 @@ class App:
             return
         if kind == "finished":  # sent on its own, not as a reply
             self.status = m
-            self.log(f"Move {m['result']}: {m['emitted_steps']:,} of {m['planned_steps']:,} "
-                     f"planned steps in {m['elapsed_us'] / 1e6:.3f} s")
+            if m.get("axes") == "xy":
+                self.log(f"Moves {m['result']} in {m['elapsed_us'] / 1e6:.3f} s, now at "
+                         f"X {m['position']:,} Y {m['position_y']:,}")
+            else:
+                self.log(f"Move {m['result']}: {m['emitted_steps']:,} of {m['planned_steps']:,} "
+                         f"planned steps in {m['elapsed_us'] / 1e6:.3f} s")
             self._gcode_finished(m)
         elif self.link.pending:
             command, callback, _sent = self.link.pending.popleft()
@@ -776,8 +943,15 @@ class App:
             if "driver" not in m:
                 if self.uln:
                     self.log("This Pico's firmware has no ULN2003 support. Flash the new firmware.")
-            elif self.driver_command() != (f"driver uln2003 {m['coils']}" if m["driver"] == "uln2003"
-                                           else "driver a4988"):
+                return
+            if "axes" not in m and self.xy:
+                self.log("This Pico's firmware has no X/Y mode. Flash the new firmware.")
+                return
+            now = (f"xy on {m['coils']}" if m.get("axes") == "xy" else
+                   f"driver uln2003 {m['coils']}" if m["driver"] == "uln2003" else "driver a4988")
+            if self.driver_command() != now:
+                if m.get("axes") == "xy":
+                    self.send("xy off")
                 self.send(self.driver_command())
 
     # ---- actions ----
@@ -811,7 +985,7 @@ class App:
         try:
             distance = float(self.distance.get())
             if self.unit.get() == "turns":
-                distance *= self.steps_per_turn
+                distance *= self.axis_steps_per_turn(self.move_axis.get() if self.xy else "X")
             steps = round(distance)
         except (ValueError, OverflowError):
             raise ValueError("Distance: enter a number") from None
@@ -822,6 +996,9 @@ class App:
 
     def start_move(self, direction):
         if self.move_token is not None:
+            return
+        if self.xy:
+            self._start_xy_move(direction)
             return
         try:
             values, steps = self.read_inputs(direction)
@@ -848,6 +1025,46 @@ class App:
             if not self.send(f"set {name} {value:.10g}", lambda r, n=name: accepted(n, r),
                              quiet=True):
                 return
+        self._refresh()
+
+    def _start_xy_move(self, direction):
+        """One axis as a joined move, in that axis's own microsteps (weight 1)."""
+        axis = self.move_axis.get()
+        per_rpm = self.axis_steps_per_turn(axis) / 60
+        try:
+            _values, steps = self.read_inputs(direction)
+            limit = self.read_settings(("limit_us",))["limit_us"]
+            speed = float(self.vars["speed"].get()) * per_rpm
+            accel = float(self.vars["accel"].get()) * per_rpm
+            if not 1 <= speed <= 150000 or not 1 <= accel <= 2000000:
+                raise ValueError(f"{axis}: speed must be 1-150,000 microsteps/s and acceleration "
+                                 "1-2,000,000 microsteps/s²")
+            if abs(steps) > 8_000_000:
+                raise ValueError("Distance: at most 8,000,000 microsteps in X/Y mode")
+        except ValueError as error:
+            self.log(str(error))
+            return
+        move = f"{steps} 0" if axis == "X" else f"0 {steps}"
+        token = self.move_token = object()
+        commands = [(f"set limit_us {limit:.10g}", "params"), (f"set queue_us {FIXED_SETTINGS['queue_us']}", "params"),
+                    (f"join begin {accel:.10g} 1", "joined"), (f"j {move} {speed:.10g}", "joined"),
+                    ("join end", "joined")]
+
+        def next_command(reply=None, at=0):
+            if self.move_token is not token:
+                return
+            if reply is not None and reply["type"] != commands[at - 1][1]:
+                self.move_token = None
+                self.log("Move cancelled: the Pico refused it")
+                if at > 3:  # moves were started
+                    self.send("stop")
+                return
+            if at == len(commands):
+                self._move_answered(token)
+                return
+            self.send(commands[at][0], lambda r: next_command(r, at + 1), quiet=True)
+
+        next_command()
         self._refresh()
 
     def _move_answered(self, token):
@@ -888,6 +1105,19 @@ class App:
             if not 1 <= values[name] * per_rpm <= most:
                 raise ValueError(f"{label}: must be between {1 / per_rpm:,.4g} and "
                                  f"{most / per_rpm:,.6g} at {self._microstep_name()}")
+        if self.xy:
+            if not 0.01 <= values["y_mm_per_turn"] <= 10000:
+                raise ValueError("Y mm per turn: must be between 0.01 and 10,000")
+            values["y_max_speed"] = values["y_max_rpm"] * values["y_mm_per_turn"] / 60
+            # One acceleration along the path, so neither axis goes over its own.
+            values["max_accel"] = min(values["max_accel"],
+                                      values["max_rpm_s"] * values["y_mm_per_turn"] / 60)
+            per_rpm = self.y_steps_per_turn / 60
+            for name, label, most in (("y_max_rpm", "Y max speed", gcode.PICO_MAX_SPEED),
+                                      ("max_rpm_s", "Max acceleration (Y)", gcode.PICO_MAX_ACCEL)):
+                if not 1 <= values[name] * per_rpm <= most:
+                    raise ValueError(f"{label}: must be between {1 / per_rpm:,.4g} and "
+                                     f"{most / per_rpm:,.6g} at {self.y_microstep_choice.get()}")
         return values
 
     def _show_gcode_limits(self):
@@ -905,6 +1135,12 @@ class App:
             text=f"{limits['max_rpm_s'] * per_rpm:,.0f} µsteps/s²")
         self.gcode_rates["mm_per_turn"].configure(
             text=f"{self.steps_per_turn / per_turn:,.2f} microsteps/mm")
+        if self.xy:
+            per_rpm = self.y_steps_per_turn / 60
+            self.gcode_rates["y_max_rpm"].configure(
+                text=f"{limits['y_max_rpm'] * per_rpm:,.0f} µsteps/s  (F{limits['y_max_speed'] * 60:,.0f})")
+            self.gcode_rates["y_mm_per_turn"].configure(
+                text=f"{self.y_steps_per_turn / limits['y_mm_per_turn']:,.2f} microsteps/mm")
 
     def open_gcode(self):
         path = filedialog.askopenfilename(
@@ -925,10 +1161,12 @@ class App:
         self.log(f"Opened {Path(path).name} ({len(text.splitlines()):,} lines)")
         self.check_gcode()
 
-    def check_gcode(self, position=None):
+    def check_gcode(self, position=None, position_y=None):
         """Show what the program would do. Returns (program, limits), or None if it can't run."""
         if position is None:
             position = self.status["position"] if self.status else 0
+        if position_y is None:
+            position_y = self.status.get("position_y", 0) if self.status else 0
         try:
             limits = self.read_limits()
         except ValueError as error:
@@ -936,31 +1174,42 @@ class App:
             return None
         self._save_config()
         per_mm = self.steps_per_turn / limits["mm_per_turn"]
+        y_per_mm = self.y_steps_per_turn / limits["y_mm_per_turn"]
+        y = (y_per_mm, limits["y_max_speed"], position_y) if self.xy else None
         program = gcode.parse(self.gcode_text.get("1.0", "end-1c"), per_mm, limits["max_speed"],
-                              position, self.x_only.get())
+                              position, self.x_only.get(), y)
         if program.errors:
             shown = [f"Line {number}: {message}" for number, message in program.errors[:5]]
             if len(program.errors) > 5:
                 shown.append("…and more")
             self.gcode_result.configure(text="Can't run this:\n" + "\n".join(shown))
             return None
+        start = f"X{position / per_mm:,.3f}" + (f" Y{position_y / y_per_mm:,.3f}" if y else "")
         if not program.jobs:
             self.gcode_result.configure(text="There's nothing to run. Every move may already "
-                                             f"be at X{position / per_mm:,.3f}.")
+                                             f"be at {start}.")
             return None
-        seconds, top = gcode.estimate(program, limits["max_accel"] * per_mm)
+        weight = gcode.weight(per_mm, y_per_mm)
+        seconds, top = gcode.estimate(program, limits["max_accel"] * per_mm, weight,
+                                      CORNER_MM_S * per_mm)
         moves = program.moves
-        distance = sum(abs(steps) for steps, _speed in moves) / per_mm
-        lines = [f"{len(moves):,} moves, {distance:,.1f} mm, from X{position / per_mm:,.3f} to "
-                 f"X{program.end:,.3f}",
-                 f"About {seconds:,.1f} s, up to {top / per_mm:,.1f} mm/s "
-                 f"({top * 60 / self.steps_per_turn:,.0f} RPM)"]
+        if y:
+            distance = sum(math.hypot(m[0] / per_mm, m[1] / y_per_mm) for m in moves)
+            lines = [f"{len(moves):,} moves, {distance:,.1f} mm, from {start} to "
+                     f"X{program.end:,.3f} Y{program.end_y:,.3f}",
+                     f"About {seconds:,.1f} s, up to {top / per_mm:,.1f} mm/s along the path"]
+        else:
+            distance = sum(abs(steps) for steps, _speed in moves) / per_mm
+            lines = [f"{len(moves):,} moves, {distance:,.1f} mm, from {start} to "
+                     f"X{program.end:,.3f}",
+                     f"About {seconds:,.1f} s, up to {top / per_mm:,.1f} mm/s "
+                     f"({top * 60 / self.steps_per_turn:,.0f} RPM)"]
         if program.slowed:
             some = ", ".join(str(n) for n in program.slowed[:8])
             more = "…" if len(program.slowed) > 8 else ""
             lines.append(f"{len(program.slowed):,} moves slowed to the max speed (lines {some}{more})")
         if program.skipped:
-            lines.append(f"X only: skipped parts of {program.skipped:,} lines")
+            lines.append(f"{'X/Y' if y else 'X'} only: skipped parts of {program.skipped:,} lines")
         if program.too_short:
             lines.append(f"{program.too_short:,} moves are under a microstep, so they're "
                          "added to the next one")
@@ -971,14 +1220,14 @@ class App:
         if not self.run_button.instate(["!disabled"]) or self.gcode_run:
             return
         # The position shown may be old, e.g. just after Zero position, so ask for it.
-        run = self.gcode_run = GcodeRun(None, None, self.test_run.get())
+        run = self.gcode_run = GcodeRun(None, None, self.test_run.get(), self.xy)
         if self.send("status", lambda m: self._prepare_gcode(run, m), quiet=True):
             self._refresh()
 
     def _prepare_gcode(self, run, m):
         if self.gcode_run is not run:
             return
-        checked = self.check_gcode(m["position"]) if not m["moving"] else None
+        checked = self.check_gcode(m["position"], m.get("position_y", 0)) if not m["moving"] else None
         if not checked:
             self._end_gcode(run, "Not started" + (": the motor is moving" if m["moving"] else ""))
             return
@@ -987,7 +1236,9 @@ class App:
                      "Stop and click Zero position if that matters.")
         program, limits = checked
         run.program = program
-        run.accel = limits["max_accel"] * self.steps_per_turn / limits["mm_per_turn"]
+        per_mm = self.steps_per_turn / limits["mm_per_turn"]
+        run.accel = limits["max_accel"] * per_mm
+        run.weight = gcode.weight(per_mm, self.y_steps_per_turn / limits["y_mm_per_turn"])
         try:
             settings = self.read_settings(("limit_us",))
         except ValueError as error:
@@ -995,6 +1246,8 @@ class App:
             return
         commands = [f"set {name} {value:.10g}" for name, value in settings.items()]
         commands.append(f"set cores {self.cores.get()}")
+        if run.xy:
+            commands.append(f"set corner {CORNER_MM_S * per_mm:.10g}")
         if run.test:
             commands.insert(0, "dry on")
             self.dry_by_us = True
@@ -1027,7 +1280,8 @@ class App:
             self._pause_gcode(run)
             return
         run.state = "moving"
-        self.send(f"join begin {run.accel:.10g}", lambda m: self._job_started(run, m))
+        weight = f" {run.weight:.10g}" if run.xy else ""
+        self.send(f"join begin {run.accel:.10g}{weight}", lambda m: self._job_started(run, m))
 
     def _job_started(self, run, m):
         if self.gcode_run is not run:

@@ -9,6 +9,9 @@ constexpr unsigned kDirPin = 4;
 // ULN2003 board (28BYJ-48 motor): IN1-IN4 = GP6-GP9, physical pins 9, 10, 11 and 12.
 constexpr unsigned kCoilPin = 6;
 constexpr unsigned kCoilPins = 4;
+// Coil patterns, 4 bits each with IN1 = bit 0. A step moves to the next one.
+constexpr uint32_t kHalfStepCoils = 0x98C46231;  // 1, 1+2, 2, 2+3, 3, 3+4, 4, 4+1
+constexpr uint32_t kFullStepCoils = 0x9C639C63;  // 1+2, 2+3, 3+4, 4+1, twice
 
 // A4988 needs 1 us high and low, DRV8825 needs 1.9 us. 3 us covers both.
 constexpr uint32_t kPulseHighUs = 3;

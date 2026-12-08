@@ -21,10 +21,6 @@ constexpr uint32_t kJoinedOverhead = 4;
 constexpr uint32_t kUlnPeriodOverhead = 6;  // uln_step: every move
 constexpr uint32_t kUlnOverhead = 5;
 
-// ULN2003: the 8 coil patterns in a row, IN1 = bit 0. uln_step outputs the low 4 bits.
-constexpr uint32_t kHalfStepCoils = 0x98C46231;  // 1, 1+2, 2, 2+3, 3, 3+4, 4, 4+1
-constexpr uint32_t kFullStepCoils = 0x9C639C63;  // 1+2, 2+3, 3+4, 4+1, twice
-
 // dashboard.py uses these sizes for its memory estimate.
 static_assert(sizeof(Planner::Mark) == 40 && sizeof(PathPlanner::Mark) == 112);
 
@@ -132,10 +128,10 @@ const char* PioBatchStepper::set_driver(Driver driver, bool half_step) {
     half_step_ = half_step;  // the coil pattern is loaded again on enable
     if (driver != driver_) {
         if (uln()) unload_uln();
-        else unload_a4988();
+        else if (driver_ == Driver::A4988) unload_a4988();
         driver_ = driver;
         if (uln()) load_uln();
-        else load_a4988();
+        else if (driver_ == Driver::A4988) load_a4988();
     }
     return nullptr;
 }
@@ -225,7 +221,7 @@ void PioBatchStepper::set_coils(bool on) {
 // the counted position: after dry run, a change of half or full step, or an abort that
 // stopped between a step and its count.
 void PioBatchStepper::sync_coil_phase() {
-    const uint32_t pattern = half_step_ ? kHalfStepCoils : kFullStepCoils;
+    const uint32_t pattern = half_step_ ? config::kHalfStepCoils : config::kFullStepCoils;
     const uint32_t shift = 4 * static_cast<uint32_t>(position_ & 7);
     pio_sm_set_enabled(pio_, sm_, false);
     pio_sm_put(pio_, sm_, shift ? pattern >> shift | pattern << (32 - shift) : pattern);
@@ -334,6 +330,7 @@ void PioBatchStepper::configure_pulses(const BenchPulse& bench, PulseProgram pro
 }
 
 const char* PioBatchStepper::enable() {
+    if (driver_ == Driver::None) return "no driver";
     if (dry_run_) return "dry run is on";
     if (!enabled_ && uln()) {
         MotionLock lock;
@@ -381,6 +378,7 @@ const char* PioBatchStepper::move(int32_t steps, const MotionParams& params, uin
                                   const BenchPulse& bench) {
     {
         MotionLock lock;
+        if (driver_ == Driver::None) return "no driver";
         if (moving_) return "already moving";
         if (!enabled_ && !dry_run_) return "driver disabled: send enable, or dry on";
     }
@@ -440,6 +438,7 @@ const char* PioBatchStepper::zero() {
 const char* PioBatchStepper::begin_joined(double accel, double limit_us, uint32_t queue_us,
                                           bool two_cores) {
     MotionLock lock;
+    if (driver_ == Driver::None) return "no driver";
     if (moving_) return "already moving";
     if (!enabled_ && !dry_run_) return "driver disabled: send enable, or dry on";
     two_cores_ = two_cores;

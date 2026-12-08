@@ -667,9 +667,11 @@ int main(int argc, char** argv) {
         o.queue = std::vector<int64_t>{10, 20, 100}[g() % 3] * kMs;
         const auto moves = make_moves(g, kind, o.axes);
         const uint32_t total = moves.size();
-        const MotionConfig c = make_config(std::vector<double>{20000, 60000, 240000}[g() % 3],
-                                           std::vector<double>{2, 5, 10, 25}[g() % 4],
-                                           std::vector<double>{0, 400, 1500}[g() % 3]);
+        MotionConfig c = make_config(std::vector<double>{20000, 60000, 240000}[g() % 3],
+                                     std::vector<double>{2, 5, 10, 25}[g() % 4],
+                                     std::vector<double>{0, 400, 1500}[g() % 3]);
+        // Every other run, axes with different microsteps per mm.
+        if (i % 2) for (float& w : c.weight) w = float(std::uniform_real_distribution<>(0.25, 4)(g));
         const std::string name = "run " + std::to_string(i) + " kind " + std::to_string(kind) +
                                  " axes " + std::to_string(o.axes) + " accel " + std::to_string(int(c.accel)) +
                                  " limit " + std::to_string(int(c.tolerance / 150));

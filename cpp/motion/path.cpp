@@ -326,14 +326,19 @@ void LookAhead<N>::reset(const MotionConfig& c) {
     // Klipper's junction deviation: corner_speed^2 * (sqrt(2) - 1) / accel
     const double corner = c.corner_speed / constants_.clock;
     corner_ = static_cast<float>(corner * corner * (std::sqrt(2.0) - 1));  // deviation * accel
+    static_assert(N <= 4, "MotionConfig::weight has 4 axes");
+    for (int i = 0; i < N; ++i) weight_[i] = c.weight[i];
     loaded_ = done_ = 0;
     clear();
 }
 
 template <int N>
 void LookAhead<N>::append(const MoveN& m) {
-    float square = axis_part(m, 0) * axis_part(m, 0);
-    for (int i = 1; i < N; ++i) square += axis_part(m, i) * axis_part(m, i);
+    float square = 0;
+    for (int i = 0; i < N; ++i) {
+        const float part = weight_[i] * axis_part(m, i);
+        square += part * part;
+    }
     const float length = std::sqrt(square);
     if (length < 1e-6f || m.speed <= 0) return;
     Block& b = block(size_++);
@@ -341,7 +346,7 @@ void LookAhead<N>::append(const MoveN& m) {
     b.length = length;
     for (int i = 0; i < N; ++i) {
         b.d[i] = axis_part(m, i);
-        b.u[i] = b.d[i] * scale;
+        b.u[i] = weight_[i] * b.d[i] * scale;  // the real direction, for corners
     }
     b.speed2 = speed * speed;
     b.max_entry2 = b.entry2 = 0;

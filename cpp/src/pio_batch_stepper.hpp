@@ -29,7 +29,8 @@ struct StepperStatus {
 //   A4988:   EN, STEP and DIR on GP2-GP4 (any STEP/DIR driver)
 //   Uln2003: 28BYJ-48 through a ULN2003 board, IN1-IN4 on GP6-GP9. EN stays high, and
 //            STEP and DIR stay low and aren't used.
-enum class Driver { A4988, Uln2003 };
+//   None:    no programs, so X/Y mode (xy_stepper) can use the PIO blocks.
+enum class Driver { A4988, Uln2003, None };
 
 // Which PIO program makes the pulses. See stepper.pio.
 enum class PulseProgram { WaitAfter, WaitBefore, Joined, Fast };

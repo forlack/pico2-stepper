@@ -1,9 +1,9 @@
-"""Simple one-axis G-code. Turns text into joined moves for the Pico. No window code.
+"""Simple G-code for X, or X and Y. Turns text into joined moves for the Pico. No window code.
 
-  G0 / G1 X.. F..   move. F is mm/min and stays set. Before any F, G0 uses the max
+  G0 / G1 X.. Y.. F..  move (Y only in X/Y mode). F is mm/min and stays set. Before any F, G0 uses the max
                     speed, and G1 is an error
   G90 / G91         absolute (the default) or relative positions
-  G92 X..           call the current position X. Only lasts for this run. G10 L20 X..
+  G92 X.. Y..       call the current position X (and Y). Only lasts for this run. G10 L20 X..
                     does the same
   G4 P.. or S..     pause for P milliseconds or S seconds
   G21               millimetres. This is the default, and the only choice
@@ -11,6 +11,9 @@
 
 Anything else is an error, so nothing is skipped without saying so. With x_only, other
 axes, M codes and $ commands are skipped and counted, so files for bigger machines can be tried.
+
+In X/Y mode the planner works along the path in X microsteps: one Y microstep counts as
+weight = X microsteps per mm / Y microsteps per mm. Speeds and accel are in those units.
 """
 import math
 import re
@@ -19,6 +22,9 @@ from dataclasses import dataclass, field
 PICO_MAX_SPEED = 150_000  # microsteps/s
 PICO_MAX_ACCEL = 2_000_000
 PICO_MAX_STEPS = 16_000_000  # in one joined move
+PICO_MAX_XY_STEPS = 8_000_000  # in one X/Y move, for each axis
+PICO_MAX_PATH_SPEED = 1_000_000  # X/Y: weighted microsteps/s
+OTHER_AXES = "XYZEABCUVW"
 MAX_ERRORS = 20
 
 WORD = re.compile(r"([A-Z])\s*([-+]?(?:\d+\.?\d*|\.\d+))\s*")
@@ -28,7 +34,8 @@ MOTION = {0: "G0", 1: "G1"}
 @dataclass
 class Job:
     """Moves joined together, then a pause at rest."""
-    moves: list = field(default_factory=list)  # (microsteps, microsteps/s)
+    # (microsteps, microsteps/s), or in X/Y mode (X microsteps, Y microsteps, path speed)
+    moves: list = field(default_factory=list)
     pause: float = 0.0  # seconds
 
 
@@ -40,6 +47,7 @@ class Program:
     skipped: int = 0    # x_only: lines that had something left out
     too_short: int = 0  # moves under a microstep. Their distance is kept for the next one
     end: float = 0.0    # where X finishes, in mm, ignoring G92
+    end_y: float = 0.0  # and Y, in X/Y mode
 
     @property
     def moves(self):
@@ -52,17 +60,31 @@ def strip_comments(line):
     return None if "(" in line or ")" in line else line
 
 
-def parse(text, steps_per_mm, max_speed, start_steps=0, x_only=False):
-    """steps_per_mm: microsteps per mm. max_speed: mm/s. start_steps: where X is now."""
+def weight(steps_per_mm, y_steps_per_mm):
+    """X microsteps per Y microstep of travel."""
+    return steps_per_mm / y_steps_per_mm
+
+
+def parse(text, steps_per_mm, max_speed, start_steps=0, x_only=False, y=None):
+    """steps_per_mm: microsteps per mm. max_speed: mm/s. start_steps: where X is now.
+    y: (microsteps per mm, max speed in mm/s, where Y is now) for X/Y moves. Each move is
+    then slowed so neither axis goes over its own max speed."""
     program = Program()
     job = Job()
-    top = min(max_speed * steps_per_mm, PICO_MAX_SPEED)
+    axes = "XY" if y else "X"
+    per_mm = [steps_per_mm] + ([y[0]] if y else [])
+    starts = [start_steps] + ([y[2]] if y else [])
+    # mm/s for each axis
+    tops = [min(v * k, PICO_MAX_SPEED) / k for v, k in zip([max_speed] + ([y[1]] if y else []), per_mm)]
+    top = tops[0] * steps_per_mm
+    longest = PICO_MAX_XY_STEPS if y else PICO_MAX_STEPS
+    others = "".join(letter for letter in OTHER_AXES if letter not in axes)
     relative = False
     motion = None
     feed = None                        # mm/s
-    position = start_steps / steps_per_mm  # exact mm, so rounding never adds up
-    planned = start_steps              # whole microsteps sent so far
-    offset = 0.0                       # G92: the X the program uses = position - offset
+    position = [s / k for s, k in zip(starts, per_mm)]  # exact mm, so rounding never adds up
+    planned = list(starts)             # whole microsteps sent so far
+    offset = [0.0] * len(axes)         # G92: what the program uses = position - offset
 
     for number, raw in enumerate(text.splitlines(), 1):
         if len(program.errors) >= MAX_ERRORS:
@@ -158,18 +180,19 @@ def parse(text, steps_per_mm, max_speed, start_steps=0, x_only=False):
         if not commands and values:  # e.g. just "X10": carry on with the last G0 or G1
             action = "move"
 
-        allowed = {"move": "XF", "set": "X", "pause": "PS"}.get(action, "")
+        allowed = {"move": axes + "F", "set": axes, "pause": "PS"}.get(action, "")
         if action == "set" and "L" in values:
             allowed += "LP"
         extra = [letter for letter in values if letter not in allowed]
         if extra and x_only and action in ("move", "set"):
-            if any(letter not in "YZEABCUVW" for letter in extra):
-                extra = [letter for letter in extra if letter not in "YZEABCUVW"]
+            if any(letter not in others for letter in extra):
+                extra = [letter for letter in extra if letter not in others]
             else:
                 extra, left_out = [], True
         if extra:
-            axes = [letter for letter in extra if letter in "YZEABCUVW"]
-            error(f"{axes[0]} isn't supported. Only X can move (see X only)" if axes
+            unused = [letter for letter in extra if letter in others]
+            only = "Only X and Y can move (see X/Y only)" if y else "Only X can move (see X only)"
+            error(f"{unused[0]} isn't supported. {only}" if unused
                   else f"{extra[0]} doesn't belong on this line")
             continue
         if "F" in values and not values["F"] > 0:
@@ -181,10 +204,12 @@ def parse(text, steps_per_mm, max_speed, start_steps=0, x_only=False):
         if action == "end":
             break
         if action == "set":
-            if "X" in values:
-                offset = position - values["X"]
+            if any(axis in values for axis in axes):
+                for i, axis in enumerate(axes):
+                    if axis in values:
+                        offset[i] = position[i] - values[axis]
             elif not x_only:
-                error("X is missing")
+                error(f"{' or '.join(axes)} is missing")
         elif action == "pause":
             if len(values) != 1 or min(values.values()) < 0:
                 error("G4 needs either P (milliseconds) or S (seconds), 0 or more")
@@ -199,7 +224,7 @@ def parse(text, steps_per_mm, max_speed, start_steps=0, x_only=False):
         elif action == "move":
             if "F" in values:
                 feed = values["F"] / 60
-            if "X" not in values:
+            if not any(axis in values for axis in axes):
                 continue
             if motion is None:
                 error("there's no G0 or G1 yet")
@@ -207,46 +232,65 @@ def parse(text, steps_per_mm, max_speed, start_steps=0, x_only=False):
             if feed is None and motion == 1:
                 error("G1 needs an F (mm/min) first")
                 continue
-            target = position + values["X"] if relative else values["X"] + offset
-            new_planned = round(target * steps_per_mm)
-            steps = new_planned - planned
-            if abs(steps) > PICO_MAX_STEPS:
-                error(f"this move is too long (the limit is {PICO_MAX_STEPS / steps_per_mm:,.0f} mm)")
+            target = [position[i] if axis not in values else
+                      position[i] + values[axis] if relative else values[axis] + offset[i]
+                      for i, axis in enumerate(axes)]
+            new_planned = [round(t * k) for t, k in zip(target, per_mm)]
+            steps = [n - p for n, p in zip(new_planned, planned)]
+            if any(abs(s) > longest for s in steps):
+                error(f"this move is too long (the limit is {longest / max(per_mm):,.0f} mm)")
                 continue
-            speed = top if feed is None else feed * steps_per_mm
+            # The most the path can go without any axis going over its own max speed
+            mm = [s / k for s, k in zip(steps, per_mm)]
+            length = math.hypot(*mm)
+            cap = min((t * length / abs(d) for t, d in zip(tops, mm) if d), default=tops[0])
+            speed = (cap if feed is None else feed) * steps_per_mm
             if speed < 1:
                 error("F is too slow (under 1 microstep/s)")
                 continue
-            moving = abs(target - position) > 1e-9
+            moving = any(abs(t - p) > 1e-9 for t, p in zip(target, position))
             position = target
-            if steps == 0:
+            if not any(steps):
                 program.too_short += moving
                 continue
-            if speed > top * (1 + 1e-9):
+            limit = min(cap * steps_per_mm, PICO_MAX_PATH_SPEED) if y else top
+            if speed > limit * (1 + 1e-9):
                 program.slowed.append(number)
             planned = new_planned
-            job.moves.append((steps, min(speed, top)))
+            job.moves.append((*steps, min(speed, limit)))
     if job.moves:
         program.jobs.append(job)
-    program.end = planned / steps_per_mm
+    program.end = planned[0] / steps_per_mm
+    if y:
+        program.end_y = planned[1] / y[0]
     return program
 
 
-def estimate(program, accel):
+def estimate(program, accel, y_weight=1.0, corner=0.0):
     """Returns (seconds, top speed in microsteps/s), from rest to rest for each job.
-    It assumes every move is known in advance, so very short, fast moves can take longer."""
+    It assumes every move is known in advance, so very short, fast moves can take longer.
+    X/Y moves: speeds and accel along the path in X microsteps, corners as the Pico does."""
     seconds = top = 0.0
+    corner2 = corner * corner * (math.sqrt(2) - 1)
     for job in program.jobs:
         seconds += job.pause
-        moves = job.moves
-        entry = [0.0] * (len(moves) + 1)  # squared speed at the start of each move
-        for i in range(1, len(moves)):
-            if (moves[i][0] > 0) == (moves[i - 1][0] > 0):
-                entry[i] = min(moves[i][1], moves[i - 1][1]) ** 2
-        for i in range(len(moves) - 1, -1, -1):
-            entry[i] = min(entry[i], entry[i + 1] + 2 * accel * abs(moves[i][0]))
-        for i, (steps, speed) in enumerate(moves):
-            length = abs(steps)
+        # (length, direction, speed) along the path
+        path = []
+        for move in job.moves:
+            d = (move[0],) if len(move) == 2 else (move[0], y_weight * move[1])
+            length = math.hypot(*d)
+            path.append((length, [x / length for x in d], move[-1]))
+        entry = [0.0] * (len(path) + 1)  # squared speed at the start of each move
+        for i in range(1, len(path)):
+            dot = sum(a * b for a, b in zip(path[i][1], path[i - 1][1]))
+            limit = min(path[i][2], path[i - 1][2]) ** 2
+            if dot < 0.999999:
+                half = math.sqrt(max(0.0, 0.5 * (1 + dot)))
+                limit = min(limit, 0.0 if half < 1e-4 else corner2 * half / (1 - half))
+            entry[i] = limit
+        for i in range(len(path) - 1, -1, -1):
+            entry[i] = min(entry[i], entry[i + 1] + 2 * accel * path[i][0])
+        for i, (length, _direction, speed) in enumerate(path):
             entry[i + 1] = min(entry[i + 1], entry[i] + 2 * accel * length)
             first, last = entry[i], entry[i + 1]
             peak = max(min(speed * speed, accel * length + (first + last) / 2), first, last)

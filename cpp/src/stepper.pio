@@ -125,3 +125,74 @@ again:
     wait 1 irq 0          ; also clears the flag
     jmp x-- again         ; both outcomes return to the top
 .wrap
+
+; ---- X/Y mode: two axes started on the same cycle ----
+; Both use the same packets, so the planner gives them the same 7-cycle overhead:
+;   word 1 = step | direction << 1 | (count - 1) << 2, word 2 = delay L
+; step = 0 makes it a wait with no steps, so an idle axis keeps time with the other.
+; A wait takes 7 + period cycles in both.
+
+; X: 28BYJ-48 through a ULN2003, as uln_step. ISR holds the coil patterns, and IRQ 0 is
+; set once per step for step_counter.
+;   step period = L + 6 cycles, wait period = L + 1
+.program xy_uln
+back:
+    mov y, osr
+back_wait:
+    jmp y-- back_wait
+    in isr, 28
+    mov pins, isr
+    irq set 0
+    jmp x-- back          ; the last step falls through to top
+.wrap_target
+public top:
+    pull block
+    out x, 1
+    out y, 1
+    jmp !x pause
+    out x, 30
+    pull block
+    jmp !y back
+forward:
+    mov y, osr
+forward_wait:
+    jmp y-- forward_wait
+    in isr, 4
+    mov pins, isr
+    irq set 0
+    jmp x-- forward
+.wrap
+pause:
+    pull block
+    mov y, osr
+pause_wait:
+    jmp y-- pause_wait
+    jmp top
+
+; Y: a STEP/DIR driver (A4988). ISR holds the high delay H, as in step_joined, and DIR
+; changes before the first low time. A wait sets DIR too, so it keeps the last one.
+;   step period = H + L + 5 cycles, wait period = L + 3
+.program xy_step
+.side_set 1
+.wrap_target
+public top:
+    pull block       side 0
+    out y, 1         side 0
+    out pins, 1      side 0
+    out x, 30        side 0
+    pull block       side 0
+    jmp !y pause     side 0 [1]
+step:
+    mov y, osr       side 0
+low:
+    jmp y-- low      side 0
+    mov y, isr       side 1
+high:
+    jmp y-- high     side 1
+    jmp x-- step     side 0
+.wrap
+pause:
+    mov y, osr       side 0
+paused:
+    jmp y-- paused   side 0
+    jmp top          side 0

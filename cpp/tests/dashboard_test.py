@@ -24,9 +24,10 @@ class FakePico:
         self.leftover = leftover  # half-typed command from another program
         self.commands, self.silent, self.reject = [], False, None
         self.params = dict(speed=800.0, accel=1600.0, start=80.0, batch_us=2000, queue_us=20000,
-                           limit_us=10.0, a2=0, driver="a4988", coils="half")
+                           limit_us=10.0, a2=0, driver="a4988", coils="half", axes="one")
         self.enabled = self.moving = self.never_stops = False
         self.position, self.target, self.result = 0, 0, "none"
+        self.position_y, self.begin_weight = 0, None  # X/Y mode
         # Joined moves. Like the Pico, it refuses a line that doesn't fit in its queue.
         self.dry = self.joined = self.ended = False
         self.waiting, self.moved, self.per_status = [], [], 40
@@ -38,7 +39,8 @@ class FakePico:
         os.write(self.master, (json.dumps(message) + "\n").encode())
 
     def state(self, kind):
-        self.out(type=kind, moving=self.moving, enabled=self.enabled, dry=self.dry,
+        xy = dict(axes="xy", position_y=self.position_y, late_steps=0) if self.xy else {}
+        self.out(type=kind, **xy, moving=self.moving, enabled=self.enabled, dry=self.dry,
                  joined=self.joined, free_moves=256 - len(self.waiting) if self.joined else 0,
                  position=self.position, position_certain=True,
                  planned_speed=self.params["speed"] if self.moving else 0.0,
@@ -50,8 +52,10 @@ class FakePico:
         """Carry out some joined moves. Called for each status, so it takes a while."""
         if not self.joined or (len(self.waiting) < 32 and not self.ended):
             return
-        for steps, _speed in self.waiting[:self.per_status]:
-            self.position += steps
+        for *steps, _speed in self.waiting[:self.per_status]:
+            self.position += steps[0]
+            if self.xy:
+                self.position_y += steps[1]
         self.moved += self.waiting[:self.per_status]
         del self.waiting[:self.per_status]
         if self.ended and not self.waiting:
@@ -64,16 +68,20 @@ class FakePico:
             self.joined = self.moving = True
             self.ended, self.target, self.waiting = False, 0, []
             self.begin_accel = float(args[1])
+            self.begin_weight = float(args[2]) if self.xy and len(args) > 2 else None
         elif not self.joined or self.ended:
             return self.out(type="error", message="joined moves are ending")
         elif cmd == "join":
             self.ended = True
         else:
-            moves = [(int(s), float(v)) for s, v in zip(args[::2], args[1::2])]
+            if self.xy:
+                moves = [(int(x), int(y), float(v)) for x, y, v in zip(args[::3], args[1::3], args[2::3])]
+            else:
+                moves = [(int(s), float(v)) for s, v in zip(args[::2], args[1::2])]
             done = len(self.moved) + len(self.waiting)
             if self.fail_moves_after is not None and done >= self.fail_moves_after:
                 return self.out(type="error", message="bad joined move")
-            if len(moves) > 16 or len(moves) > 256 - len(self.waiting):
+            if len(moves) > (8 if self.xy else 16) or len(moves) > 256 - len(self.waiting):
                 self.refused += 1
                 return self.out(type="error", message="queue full")
             self.waiting += moves
@@ -99,8 +107,12 @@ class FakePico:
                 if not self.silent:
                     self.handle(line.decode())
 
+    @property
+    def xy(self):
+        return self.params.get("axes") == "xy"
+
     def handle(self, line):
-        if len(line) >= 96:
+        if len(line) >= 256 or (len(line) >= 96 and not self.xy):
             return self.out(type="error", message="line too long")
         self.commands.append(line)
         cmd, *args = line.split()
@@ -129,7 +141,16 @@ class FakePico:
             self.params["driver"] = args[0]
             if args[0] == "uln2003":
                 self.params["coils"] = args[1]
-        if cmd in ("set", "params", "driver"):
+        if cmd == "xy":
+            if self.enabled or self.moving:
+                return self.out(type="error", message="disable the driver first")
+            self.params["axes"] = "xy" if args[0] == "on" else "one"
+            self.params["driver"] = "none" if args[0] == "on" else "a4988"
+            if args[0] == "on":
+                self.params["coils"] = args[1]
+        if cmd == "zero":
+            self.position_y = 0
+        if cmd in ("set", "params", "driver", "xy"):
             return self.out(type="params", **self.params)
         if cmd == "disable" and self.moving:
             return self.out(type="error", message="moving")
@@ -212,7 +233,8 @@ def test_gcode():
     set_text(app, "G1 X3000 F99999")
     app.check_gcode()
     saved = json.loads(dashboard.CONFIG.read_text())
-    assert saved["gcode"] == dict(max_rpm=200, max_rpm_s=1200, mm_per_turn=30, cores=1)
+    assert saved["gcode"] == dict(max_rpm=200, max_rpm_s=1200, mm_per_turn=30, y_max_rpm=50,
+                                  y_mm_per_turn=30, cores=1)
     assert saved["microsteps"] == 4 and "100.0 mm/s (200 RPM)" in result()
     for name, value in (("max_rpm", "0"), ("max_rpm", "nan"), ("max_rpm", "abc"),
                         ("max_rpm", "11251"), ("max_rpm_s", "-1"), ("max_rpm_s", "150001"),
@@ -364,8 +386,69 @@ def test_gcode():
     close(root, app)
     dashboard.CONFIG.write_text('{"gcode": {"max_speed": "x", "max_accel": -1, "mm_per_turn": true, "cores": 7}}')
     root, app = open_app(FakePico())
-    assert [v.get() for v in app.gcode_vars.values()] == ["900", "1200", "30"]
+    assert [v.get() for v in app.gcode_vars.values()] == ["900", "1200", "30", "50", "30"]
     assert app.cores.get() == "1"
+    close(root, app)
+    dashboard.CONFIG.unlink()
+
+
+def test_xy():
+    """X: 28BYJ-48 on the ULN2003 (4,096 half steps a turn). Y: bipolar 28BYJ-48 on the
+    A4988 at 1/4 (8,192 a turn). Both 30 mm a turn."""
+    result = lambda: app.gcode_result.cget("text")
+    fake = FakePico()
+    root, app = open_app(fake)
+    app.driver_choice.set("28BYJ-48 + ULN2003")
+    app.change_driver()
+    pump(root, lambda: fake.params["driver"] == "uln2003")
+    assert not app.y_microstep_box.winfo_ismapped()
+    app.y_driver_choice.set("28BYJ-48 bipolar + A4988")
+    app.change_y_driver()
+    pump(root, lambda: fake.xy and fake.params["coils"] == "half")
+    assert app.xy and app.y_steps_per_turn == 8192 and app.steps_per_turn == 4096
+    assert app.driver_label.cget("text") == "X driver"
+    # X can't leave the ULN2003 while Y is set.
+    app.driver_choice.set("A4988 (STEP/DIR)")
+    app.change_driver()
+    assert app.driver == "uln2003" and app.driver_choice.get() == "28BYJ-48 + ULN2003"
+
+    # A Y jog is a joined move of Y alone, in Y's own microsteps.
+    app.enable_button.invoke()
+    pump(root, lambda: app.status["enabled"] and app.forward.instate(["!disabled"]))
+    app.move_axis.set("Y")
+    app.unit.set("turns")
+    app.distance.set("1")
+    app.vars["speed"].set("30")
+    app.start_move(-1)
+    pump(root, lambda: fake.moved and not fake.moving, timeout=8)
+    assert fake.moved[-1] == (0, -8192, 30 * 8192 / 60) and fake.begin_weight == 1
+    assert fake.position == 0 and fake.position_y == -8192
+
+    # G-code: X and Y together, along the path in X microsteps.
+    app.gcode_vars["y_max_rpm"].set("60")
+    pump(root, lambda: app.status.get("position_y") == -8192 and not app.status["moving"])
+    set_text(app, "G1 X30 Y30 F600\nG0 X0 Y-30")
+    assert app.check_gcode() and "from X0.000 Y-30.000 to X0.000 Y-30.000" in result(), result()
+    app.run_button.invoke()
+    pump(root, lambda: app.gcode_progress.cget("text") == "Finished", timeout=10)
+    assert fake.moved[-2][:2] == (4096, 16384) and fake.moved[-1][:2] == (-4096, -16384)
+    assert abs(fake.moved[-2][2] - 10 * 4096 / 30) < 0.01  # 10 mm/s in X microsteps
+    assert fake.begin_weight == 0.5 and fake.sent("set")[-1].startswith("set corner")
+    assert fake.position == 0 and fake.position_y == -8192
+    saved = json.loads(dashboard.CONFIG.read_text())
+    assert saved["y_driver"] == "byj_a4988" and saved["coil_steps"] == 2
+    app.send("disable")
+    pump(root, lambda: not app.status["enabled"])
+    close(root, app)
+
+    # A reset Pico starts with one motor, so the dashboard turns X/Y mode on again.
+    fake = FakePico()
+    root, app = open_app(fake)
+    pump(root, lambda: fake.xy)
+    app.y_driver_choice.set("None (one motor)")
+    app.change_y_driver()
+    pump(root, lambda: not fake.xy and fake.params["driver"] == "uln2003")
+    assert not app.xy and app.driver_label.cget("text") == "Driver"
     close(root, app)
     dashboard.CONFIG.unlink()
 
@@ -377,6 +460,7 @@ def main():
     dashboard.messagebox.showwarning = lambda *args: warnings.append(args)
 
     test_gcode()
+    test_xy()
     warnings.clear()  # it tests losing the connection
 
     # Batch counts from the C++ planner for the original 25,600-step move.

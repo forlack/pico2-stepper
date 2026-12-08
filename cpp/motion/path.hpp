@@ -15,6 +15,10 @@ struct MotionConfig {
     uint32_t max_count = 512;     // most steps in one packet
     double max_packet_time = 1.5e6;  // A2: do not extend a packet past this (10 ms)
     bool half_gap_limit = true;   // also keep errors under half the step spacing
+    // Several axes: path length and corners use weight[i] * microsteps of axis i, so axes
+    // with different microsteps per mm still get the right speed and corners. Speeds and
+    // accel are then in those weighted units (with weight 1, the axis's own microsteps).
+    float weight[4] = {1, 1, 1, 1};
 };
 
 // X steps inside one stretch of constant acceleration along the path.
@@ -186,6 +190,7 @@ private:
     uint32_t count_ = 0, total_ = 0, loaded_ = 0, done_ = 0;
     PathConstants constants_;
     float corner_ = 0;
+    float weight_[N]{};
     Block blocks_[kWindow];
     uint32_t first_ = 0, size_ = 0, ready_ = 0;
     uint32_t known_ = 0;  // blocks at the front that were in the last backward pass

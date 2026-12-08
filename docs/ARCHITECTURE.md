@@ -85,6 +85,24 @@
   counted position, so the coils always match it.
 - Driver off or dry run: GP6-GP9 go back to plain low outputs, so the coils are off.
 
+### X/Y mode (`src/xy_stepper.*`): two motors on one path
+
+- `xy on half|full` sets the one-motor driver to `None`, which unloads its PIO programs,
+  then loads X's `xy_uln` and `step_counter` on pio0, and Y's `xy_step` and
+  `edge_counter` on pio1. `xy off` undoes it and loads the A4988 again.
+- It uses `MultiAxis` from `cpp/motion`, live, with two axes. Each packet carries a step
+  bit, so an idle axis gets wait packets and keeps time with the other. Both programs
+  have a 7-cycle packet overhead, so one planner serves both.
+- **Axes with different microsteps per mm:** `MotionConfig::weight` scales each axis in
+  the path length and corners only. Moves stay in each axis's own whole microsteps.
+- Each segment plans its first queue, then sends 5 ms to DMA and starts both state
+  machines on the same cycle (`pio_enable_sm_multi_mask_in_sync`, across pio0 and pio1).
+- Everything is on core 0: a 1 ms timer plans, packs and sends, and `DMA_IRQ_2` (highest
+  priority) keeps DMA going. Commands turn interrupts off briefly instead of a lock.
+- An axis that stalls before it has finished is an underrun, and both stop at once. Stop
+  takes back unsent packets and brakes both along the path (`MultiAxis::stop`).
+- Positions come from counted steps, as in the one-motor driver.
+
 ## Benchmark firmware (`cpp/abc`): separate, and the driver is always off
 
 It runs from RAM at 150 MHz. Everything runs on core 0, except **A+ and A2+**. Those do
@@ -113,7 +131,9 @@ between them through `SpanQueue`. It plans X/Y paths but **outputs X only**.
 | C | same as B, sent as one delay per step | `next_quad` | DMA + PIO `abc_delay` |
 | D | interval/add/count, 12 bytes | `next_int`, Klipper-style | CYCCNT + SysTick interrupt per step |
 
-## Several axes (`cpp/motion/multi_axis.*`, `cpp/multi`): not in the motor firmware
+## Several axes (`cpp/motion/multi_axis.*`, `cpp/multi`)
+
+X/Y mode in the motor firmware uses this (see above).
 
 - One look-ahead fills one queue of planned moves, which every axis reads. Each axis packs
   its own steps. Idle axes get wait packets of up to 10 ms.

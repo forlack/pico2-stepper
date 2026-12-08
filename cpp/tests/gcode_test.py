@@ -125,7 +125,33 @@ def main():
     assert abs(seconds - 4 * math.sqrt(100 / 50000)) < 1e-9 and top < 2300
     p = good("G4 S1.5\nG0 X30\nG4 P500")
     assert estimate(p, 64000)[0] > 2 and estimate(good(""), 1000) == (0, 0)
+    test_xy()
     print("G-code tests passed")
+
+
+def test_xy():
+    """X/Y: Y has twice X's microsteps per mm and half its max speed."""
+    y = (2 * SPM, MAX / 2, 0)
+    # G0 before any F: Y alone at its own max, X alone at X's
+    p = good("G0 Y40\nG0 X-10\n", y=y)
+    assert [m[:2] for m in p.moves] == [(0, 8533), (-1067, 0)], p.moves
+    assert abs(p.moves[0][2] - MAX / 2 * SPM) < 1e-6 and abs(p.moves[1][2] - MAX * SPM) < 1e-6
+    p = good("G1 X30 Y40 F600\nG0 Y0\nG92 X0 Y0\nG0 X-10\n", y=y)
+    assert [m[:2] for m in p.moves] == [(3200, 8533), (0, -8533), (-1067, 0)], p.moves
+    assert all(abs(m[2] - 10 * SPM) < 1e-6 for m in p.moves)  # F600 is 10 mm/s along the path
+    assert abs(p.end - 20) < 0.01 and abs(p.end_y) < 1e-12  # G92 doesn't change where they end
+    # A diagonal where Y would go over its max: the path is slowed so Y is at its max.
+    p = good("G1 X100 Y100 F60000", y=y)
+    assert p.slowed == [1] and abs(p.moves[0][2] / (MAX / 2 * math.sqrt(2) * SPM) - 1) < 1e-4
+    bad("G0 Z5", "only X and Y", y=y)
+    assert good("G0 X1 Y1 Z5 E2", y=y, x_only=True).skipped == 1
+    # The estimate: a square has 4 stops at 0 corner speed, a straight line none.
+    weight = SPM / (2 * SPM)
+    square = good("G1 X10 F600\nY10\nX0\nY0", y=y)
+    line = good("G1 X10 F600\nX20\nX30\nX40", y=y)
+    a = 100 * SPM
+    assert estimate(square, a, weight)[0] > estimate(line, a, weight)[0] + 0.2
+    assert estimate(square, a, weight, corner=1e9)[0] < estimate(square, a, weight)[0]
 
 
 if __name__ == "__main__":

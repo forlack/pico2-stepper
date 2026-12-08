@@ -2,6 +2,11 @@
 
 ## Motor results (by observation)
 
+**2026-12-07, X/Y mode (X: 28BYJ-48 on the ULN2003, Y: bipolar 28BYJ-48 on the A4988):**
+the user reported that it works from the dashboard. Before that, a dry run on the Pico
+(driver off) ran four moves back to the start with matching step counts and no late
+steps, and Stop and Abort both left the axes on the 1:2 diagonal they were moving along.
+
 **2026-12-07, 28BYJ-48 as a bipolar motor on the A4988 (12 V):** after the centre-tap
 cut and with the coils paired correctly, it reached 55 RPM, against 25-30 on the ULN2003.
 It clicked at the same point each turn until the user turned the gears by hand, then ran
