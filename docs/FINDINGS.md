@@ -2,9 +2,17 @@
 
 ## Motor results (by observation)
 
-**2026-12-06, 28BYJ-48 on a ULN2003 (dashboard, ULN2003 driver):** it works. Faster speeds
-failed, and 25 RPM worked. Half or full step, acceleration and the tape-mark check weren't
-reported.
+**2026-12-06, 28BYJ-48 on a ULN2003:** 25 RPM worked, and faster attempts failed. The
+stepping mode and acceleration for that speed test were unrecorded. In a separate
+five-turn full-step move at the original calibration of about 2,038 steps per turn,
+the shaft stopped roughly two clock-face minute marks short. The dashboard was set to
+2,050 full steps per turn, then 2,048 (an exact 64:1 gearbox, which some batches have;
+2,050 isn't a possible tooth ratio, and 2,048 also fits the observation). A slow
+many-turn test at 2,048 is still pending.
+
+The old bit-banged MicroPython test used 1,000 µs per half step or 2,000 µs per full
+step in its full-step variant. Both delays imply about 14.7 RPM before Python and GPIO
+overhead.
 
 **2026-12-01, back at the motor (by feel and sound):**
 - **G-code (always A2, 10 us) reached 72,000 RPM/s at 1,500 RPM without skipping.**

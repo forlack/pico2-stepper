@@ -540,7 +540,7 @@ def main():
         dashboard.CONFIG.write_text(text)
         assert app._load_microsteps() == 4
 
-    # 28BYJ-48 on a ULN2003: the Pico is told, and one turn is 4,100 half steps.
+    # 28BYJ-48 on a ULN2003: the Pico is told, and one turn is 4,096 half steps.
     fake = FakePico()
     root, app = open_app(fake)
     assert not fake.sent("driver")  # the Pico already has the A4988
@@ -548,7 +548,7 @@ def main():
     app.driver_box.event_generate("<<ComboboxSelected>>")
     pump(root, lambda: fake.params["driver"] == "uln2003")
     assert fake.params["coils"] == "half" and app.microstep_choice.get() == "Half step"
-    assert app.steps_per_turn == 4100
+    assert app.steps_per_turn == 4096
     assert app.microstep_label.cget("text") == "Stepping"
     app.enable()
     pump(root, lambda: app.status["enabled"] and app.driver_box.instate(["disabled"]))
@@ -556,7 +556,7 @@ def main():
     app.distance.set("1")
     app.start_move(1)
     pump(root, lambda: fake.sent("move"))
-    assert fake.sent("move") == ["move 4100"]
+    assert fake.sent("move") == ["move 4096"]
     close(root, app)
     # A reset Pico starts with the A4988, so the dashboard sets the driver again.
     fake = FakePico()
@@ -566,10 +566,10 @@ def main():
     app.microstep_choice.set("Full step")
     app.change_microsteps()
     pump(root, lambda: fake.params["coils"] == "full")
-    assert app.steps_per_turn == 2050
+    assert app.steps_per_turn == 2048
     app.unit.set("turns")
     app.distance.set("5")
-    assert app.read_inputs(1)[1] == 10250
+    assert app.read_inputs(1)[1] == 10240
     app.driver_choice.set("A4988 (STEP/DIR)")
     app.change_driver()
     pump(root, lambda: fake.params["driver"] == "a4988")

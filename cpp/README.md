@@ -38,9 +38,8 @@ Pins and pulse timing are in `src/config.hpp`.
 Choose **28BYJ-48 + ULN2003** under Driver in the dashboard (or send
 `driver uln2003 half|full`). The Pico then loads only that driver's PIO program, and none
 of the A4988 ones. EN stays high, and STEP and DIR stay low. "Enable driver" powers the
-coils, and "Disable" turns them off. One turn is about 4,076 half steps or 2,038 full
-steps, because the gearbox is 63.68:1, not 64:1. Single moves need A2 (the dashboard
-always uses it).
+coils, and "Disable" turns them off. The dashboard uses 2,048 full steps or 4,096 half
+steps per output turn. Single moves need A2 (the dashboard always uses it).
 
 ## Microstep switches
 

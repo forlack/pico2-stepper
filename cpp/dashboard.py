@@ -21,8 +21,8 @@ FULL_STEPS_PER_TURN = 200
 MICROSTEPS = {"Full step": 1, "1/2": 2, "1/4": 4, "1/8": 8, "1/16": 16, "1/32": 32}
 # The Pico loads only the chosen driver's PIO programs.
 DRIVERS = {"A4988 (STEP/DIR)": "a4988", "28BYJ-48 + ULN2003": "uln2003"}
-# Calibration for our 28BYJ-48 output shaft.
-BYJ_FULL_STEPS_PER_TURN = 2050
+# Our 28BYJ-48s: 32 steps x an exact 64:1 gearbox. Some batches are 63.68:1 (2,037.9).
+BYJ_FULL_STEPS_PER_TURN = 2048
 COIL_MODES = {"Full step": 1, "Half step": 2}
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "stepper-dashboard.json"
 MAX_MOVE = 1_000_000_000
