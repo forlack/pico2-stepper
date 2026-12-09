@@ -27,6 +27,38 @@ From a quick web search on 2026-12-01, not a full review. **Not proven to be new
 - **First:** show that it helps on real motors (A vs A2 noise, stalls and lost steps), and
   compare it with existing firmware on the same board. It needs a license before sharing.
 
+## Other boards
+
+Support boards other than the Pico, for example the ESP32, which has no PIO. **Why:** WiFi.
+The Picos used here have none. (The Pico 2 W has WiFi and keeps PIO, so it is the other way to
+get it.) **For now the project stays on the RP2350 over USB.** An RP2040 board (Pico W) would
+be slow, because it has no FPU and the planner uses `double`. The planner in
+`cpp/motion/` is plain C++. The step output (PIO and DMA) is the part to replace for each board.
+For the ESP32 the plan is D, the Klipper-style method already tested on the Pico:
+interval/add/count packets and a timer interrupt per step.
+
+- **Move the D packer into the shared code first.** `next_int` is still in
+  `cpp/abc/motion.cpp`, not in `cpp/motion/`.
+- **D has only run in the benchmark firmware.** Its packet counts and speed were measured
+  there. It hasn't driven a motor or run with X/Y.
+- **The timer is Cortex-M specific.** On the Pico, D uses CYCCNT and SysTick. The ESP32
+  version needs its own hardware timer (gptimer).
+- **Use both cores.** One core runs only D's step interrupt; USB and planning run on the
+  other.
+- **Plan the config file for this.** Add board and step-method fields as well as pins, so
+  the ESP32 can reuse the same file.
+
+**Unipolar motors (28BYJ-48 on a ULN2003).** Use the same D timer. On each step, the interrupt
+moves to the next coil pattern instead of pulsing STEP. It uses the same half-step
+or full-step coil tables as the Pico (`kHalfStepCoils`, `kFullStepCoils`).
+- **Set all 4 coil pins with one write.** Separate pin writes leave brief wrong patterns
+  between them. Put IN1-IN4 on GPIO 0-31 so one register holds them. Write that register
+  once from the interrupt (read, change the 4 bits, write). Nothing else may write those
+  outputs. On the S2, S3 and C3, the dedicated-GPIO bundle does this in one instruction.
+- **The load is light.** The unipolar 28BYJ-48 here tops out near 30 RPM, about 2,000
+  half-steps/s, far below D's speed on the Pico.
+- Not checked on an ESP32 yet. This is the plan, not a result.
+
 ## PC only
 
 These need no Pico. CPU cycle counts do, so PC tests can show packet counts, timing error, correctness and whether it builds, **but not Pico speed**.
