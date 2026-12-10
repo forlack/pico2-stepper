@@ -25,7 +25,8 @@ the edges on the real STEP pin. All distances are **microsteps**.
 - On a bare A4988 module, connect RESET to SLEEP.
 - Never plug in or unplug the motor while the driver is powered.
 
-Pins and pulse timing are in `src/config.hpp`.
+These are the default pins, which the Pico uses after a reset. A config file can move
+them (see "Machine config files" below). Pulse timing is in `src/config.hpp`.
 
 ### 28BYJ-48 on a ULN2003 board instead
 
@@ -35,7 +36,7 @@ Pins and pulse timing are in `src/config.hpp`.
 | − (GND) | GND | 13 |
 | + (5 V) | a separate 5 V supply, not the Pico | |
 
-Choose **28BYJ-48 + ULN2003** under Driver in the dashboard (or send
+Choose the machine config **byj-uln2003.cfg** in the dashboard (or send
 `driver uln2003 half|full`). The Pico then loads only that driver's PIO program, and none
 of the A4988 ones. EN stays high, and STEP and DIR stay low. "Enable driver" powers the
 coils, and "Disable" turns them off. The dashboard uses 2,048 full steps or 4,096 half
@@ -55,19 +56,53 @@ coils. Red then reads open to every wire, and each coil reads about 100 Ω.
 Pololu-style boards run 2B, 2A, 1A, 1B down the side, and the motor's own connector
 order (blue, pink, yellow, orange) splits the coils wrongly: either mistake makes the
 motor buzz and click in place. Swap the two wires of one coil to reverse it. Choose
-**28BYJ-48 bipolar + A4988** in the dashboard: the Pico gets `driver a4988`, and a turn
-is 2,048 full steps times the microstepping. Set the current limit to about 100 mA
+**byj-bipolar-a4988.cfg** in the dashboard: to the Pico it is an A4988, and a turn is
+2,048 full steps times the microstepping. Set the current limit to about 100 mA
 (Vref = I × 8 × Rsense, 0.08 V with R100 sense resistors). Above about 120 mA the
 driver never limits the current at 12 V, and the motor gets hot.
 
 ### Two motors: X/Y mode
 
-X is the 28BYJ-48 on the ULN2003 (GP6-GP9) and Y is on the A4988 (GP2-GP4), wired as
-above at the same time. For now that's the only pairing, because each driver has its own
-pins. In the dashboard, set **Driver** to 28BYJ-48 + ULN2003, then choose a **Y driver**
-and its microstepping. Move then has an axis choice, and G-code takes X and Y.
+A config file with a `[stepper_y]` section turns on X/Y mode. Move then has an axis
+choice, and G-code takes X and Y. Each axis can be an A4988 or a ULN2003, on any free pins.
+**xy-byj.cfg** (X on the ULN2003 at GP6-GP9, Y on the A4988 at GP2-GP4) has run on the
+motors and works (2026-12-07). **Other pairings, such as xy-two-uln2003.cfg, haven't run on
+a Pico yet**; only the PC tests and a simulated Pico have checked them.
 
-It has run on the motors and works (2026-12-07).
+## Machine config files
+
+Like Klipper's `printer.cfg`, a config file says which driver each axis uses and which
+pins it's on. The dashboard keeps it on the PC and sends it to the Pico when it connects,
+and again when you choose another file or click **Reload** after editing one (driver off).
+The examples are in `config/`; copy one to make your own. `python3 dashboard.py --config
+FILE` opens one from anywhere.
+
+    [stepper_x]
+    driver: uln2003
+    # IN1-IN4: four pins in a row. Listed the other way round, the motor is reversed.
+    pins: gpio6, gpio7, gpio8, gpio9
+    stepping: half                 # half or full
+    full_steps_per_rotation: 2048  # the default for a ULN2003
+
+    [stepper_y]
+    driver: a4988
+    step_pin: gpio3
+    dir_pin: gpio4                 # !gpio4 reverses the motor
+    enable_pin: !gpio2             # optional. ! means on when low, as the A4988 needs
+    microsteps: 8                  # must match the MS1-MS3 switches
+    full_steps_per_rotation: 2048  # the default for an A4988 is 200
+
+- Pins can be written `gpio6` or `GP6`. GPIO 23-25 and 29 are used on the Pico 2 board,
+  so the choices are 0-22 and 26-28.
+- A pin can be used only once, except that two A4988s can share one `enable_pin`.
+- Unknown sections or options are errors, and so is a missing `microsteps` for an A4988.
+- The dashboard sends the whole machine as one command, for example
+  `axes x uln2003 6 half y a4988 3 4 !2`. The Pico checks the pins again. An A4988 is
+  `a4988 STEP DIR EN`, with EN as `!N`, `N` or `-` (none); a ULN2003 is `uln2003 IN1
+  half|full`. `rev` after an axis reverses it: the Pico flips that axis's moves and
+  positions, so commands and replies keep the machine's directions.
+- Pins a new config doesn't use stay as they were: EN off, and STEP, DIR and coils low.
+- mm per turn and speeds are still set in the dashboard, not in the file.
 
 ## Microstep switches
 
@@ -176,8 +211,9 @@ the whole line is refused. Motion starts when the queue is full, 100 ms after th
 **Send any command at least once a second, or the motor stops** (`host_timeout`). Single
 moves don't have this timeout. G-code (joined moves) has run on a motor and works.
 
-**X/Y mode** (`xy on half|full`, with the driver off) unloads the one-motor PIO programs
-and runs both motors along one path. Only joined moves work there:
+**X/Y mode** (`axes x ... y ...`, with the driver off) unloads the one-motor PIO programs
+and runs both motors along one path. X runs on pio0 and Y on pio1, started on the same
+clock cycle. Only joined moves work there:
 
     join begin 20000 0.5     # ACCEL, then Y_WEIGHT: X microsteps per Y microstep of travel
     j 4096 8192 1365         # up to 8 moves: DX DY SPEED. Lines must be under 256 characters
@@ -186,12 +222,13 @@ and runs both motors along one path. Only joined moves work there:
 Speed and acceleration are along the path, in X microsteps. With Y_WEIGHT set from the
 microsteps per mm of each axis, they work out as real mm/s, and corners are right.
 `set corner N` is the speed through a 90 degree corner, in the same units. `status`
-gives `position` (X) and `position_y`. `xy off` goes back to one motor, on the A4988.
+gives `position` (X) and `position_y`. `axes` with only an X driver goes back to one motor.
 
 ### Dashboard
 
-    python3 dashboard.py               # --scale 1.5 makes it bigger
-    python3 tests/dashboard_test.py    # uses a simulated Pico
+    python3 dashboard.py               # --scale 1.5 makes it bigger, --config FILE
+    python3 tests/dashboard_test.py    # uses a simulated Pico, with the window hidden
+    python3 tests/config_test.py       # config files
 
 Only one program can use the port, so exit miniterm first (Ctrl+]). Closing or
 disconnecting the dashboard stops the motor and turns the driver off. If the
@@ -201,8 +238,8 @@ Speeds are in RPM and acceleration is in RPM/s. The dashboard converts them to
 the microsteps/s the Pico uses, so they stay the same when microstepping changes.
 The Pico's 150,000 microsteps/s limit is 11,250 RPM at 1/4 and 2,812.5 at 1/16.
 
-Set **Microstepping** to match the driver's switches (it cannot change them).
-Turn the driver off to change it. The choice is saved in
+The config file's `microsteps` must match the driver's switches (software can't change
+them). Turn the driver off to choose another file. The choice is saved in
 `~/.config/stepper-dashboard.json`. After a Pico restart, speeds return to the
 firmware defaults, which are in microsteps/s, so check the RPM before moving.
 
@@ -213,7 +250,7 @@ the queue is. The Pico always reserves 1,024 bytes for the queue (128 batches of
 #### G-code
 
 Type it in or open a file, then click **Check** and **Run**. X is the only axis, unless
-a Y driver is set (X/Y mode).
+the config file has a Y stepper (X/Y mode).
 
 | Code | What it does |
 |---|---|
@@ -247,7 +284,9 @@ a Y driver is set (X/Y mode).
 | `move_const N` | Move at `speed` with no ramp. Can stall the motor |
 | `bench PERIOD STEPS` | Speed test, one step every PERIOD clock cycles. Needs `dry on` |
 | `join begin` / `j ...` / `join end` | Joined moves (see above) |
-| `xy on half\|full` / `xy off` | Two motors (X: ULN2003, Y: A4988), or back to one. Driver off |
+| `axes x DRIVER ... [y DRIVER ...]` | Drivers and pins, as the config file gives them. Driver off. `axes` alone shows them |
+| `driver a4988` / `driver uln2003 half\|full` | One motor on the default pins (shortcuts for `axes`) |
+| `xy on half\|full` / `xy off` | X/Y on the default pins (X: ULN2003, Y: A4988), or the A4988 alone |
 | `stop` | Ramp down to a stop, once the queued packets have run |
 | `abort` | Stop pulses now. Position becomes uncertain; the driver stays on |
 | `set NAME VALUE` | `speed`, `accel`, `start`, `batch_us`, `queue_us`, `a2`, `limit_us`. Applies to the next move |

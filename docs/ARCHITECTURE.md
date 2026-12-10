@@ -83,13 +83,17 @@
 - Each step sets IRQ 0, and `step_counter` on the same PIO counts them, in place of the edge
   counter. On enable, after an abort, and after dry run, the pattern is set again from the
   counted position, so the coils always match it.
-- Driver off or dry run: GP6-GP9 go back to plain low outputs, so the coils are off.
+- Driver off or dry run: IN1-IN4 go back to plain low outputs, so the coils are off.
 
 ### X/Y mode (`src/xy_stepper.*`): two motors on one path
 
-- `xy on half|full` sets the one-motor driver to `None`, which unloads its PIO programs,
-  then loads X's `xy_uln` and `step_counter` on pio0, and Y's `xy_step` and
-  `edge_counter` on pio1. `xy off` undoes it and loads the A4988 again.
+- `axes x ... y ...` (from the dashboard's config file) sets the one-motor driver to
+  `None`, which unloads its PIO programs. Each axis then loads its own driver's programs:
+  `xy_uln` and `step_counter`, or `xy_step` and `edge_counter`. X is on pio0 and Y on
+  pio1, whichever drivers they are. `axes` with only X loads the one-motor driver again.
+- Pins come from `AxisConfig` (`src/machine.*`), which parses and checks `axes` and is
+  tested on the PC. `rev` is applied in `main.cpp`: it negates that axis's moves and
+  positions, so the drivers never see it.
 - It uses `MultiAxis` from `cpp/motion`, live, with two axes. Each packet carries a step
   bit, so an idle axis gets wait packets and keeps time with the other. Both programs
   have a 7-cycle packet overhead, so one planner serves both.

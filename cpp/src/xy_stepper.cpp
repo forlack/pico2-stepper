@@ -46,59 +46,53 @@ void XyStepper::init() {
 
 // ---- Loading and unloading ----
 
-const char* XyStepper::start(bool half_step) {
-    if (active_) {  // only the stepping changes
-        Critical c;
-        if (moving_) return "moving";
-        if (enabled_) return "disable the driver first";
-        half_step_ = half_step;
-        sync_coil_phase();
-        return nullptr;
-    }
-    half_step_ = half_step;
-    Axis& x = axes_[kX];
-    Axis& y = axes_[kY];
-    x.pio = pio0;
-    y.pio = pio1;
-    x.sm = pio_claim_unused_sm(pio0, true);
-    x.counter_sm = pio_claim_unused_sm(pio0, true);
-    y.sm = pio_claim_unused_sm(pio1, true);
-    y.counter_sm = pio_claim_unused_sm(pio1, true);
-    x.offset = pio_add_program(pio0, &xy_uln_program);
-    x.counter_offset = pio_add_program(pio0, &step_counter_program);
-    y.offset = pio_add_program(pio1, &xy_step_program);
-    y.counter_offset = pio_add_program(pio1, &edge_counter_program);
+// X is always on pio0 and Y on pio1, so one write can start both on the same cycle.
+const char* XyStepper::start(const Machine& m) {
+    if (!m.xy()) return "X/Y mode needs a Y driver";
+    if (const char* error = end()) return error;
+    for (int i = 0; i < 2; ++i) {
+        Axis& a = axes_[i];
+        a.cfg = m.axis[i];
+        a.pio = i == kX ? pio0 : pio1;
+        a.sm = pio_claim_unused_sm(a.pio, true);
+        a.counter_sm = pio_claim_unused_sm(a.pio, true);
+        if (uln(i)) {
+            // The coils stay plain low outputs until enable.
+            a.offset = pio_add_program(a.pio, &xy_uln_program);
+            a.counter_offset = pio_add_program(a.pio, &step_counter_program);
+            set_coils(i, false);
+            pio_sm_config c = xy_uln_program_get_default_config(a.offset);
+            sm_config_set_out_pins(&c, a.cfg.coil, config::kCoilPins);
+            sm_config_set_in_shift(&c, true, false, 32);   // right: `in isr, 4` rotates ISR
+            sm_config_set_out_shift(&c, true, false, 32);  // the step bit comes out first
+            sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_TX);
+            sm_config_set_clkdiv_int_frac(&c, 1, 0);
+            pio_sm_init(a.pio, a.sm, a.offset + xy_uln_offset_top, &c);
+            pio_sm_set_consecutive_pindirs(a.pio, a.sm, a.cfg.coil, config::kCoilPins, true);
+            pio_interrupt_clear(a.pio, 0);
+            pio_sm_config k = step_counter_program_get_default_config(a.counter_offset);
+            pio_sm_init(a.pio, a.counter_sm, a.counter_offset, &k);
+            sync_coil_phase(i);
+        } else {
+            // STEP and DIR low before PIO takes them. EN stays off.
+            a.offset = pio_add_program(a.pio, &xy_step_program);
+            a.counter_offset = pio_add_program(a.pio, &edge_counter_program);
+            PioBatchStepper::drive_pin(a.cfg.enable, a.cfg.enable_low);
+            PioBatchStepper::drive_pin(a.cfg.step, false);
+            PioBatchStepper::drive_pin(a.cfg.dir, false);
+            const uint32_t pins = 1u << a.cfg.step | 1u << a.cfg.dir;
+            pio_sm_set_pins_with_mask(a.pio, a.sm, 0, pins);
+            pio_sm_set_pindirs_with_mask(a.pio, a.sm, pins, pins);
+            pio_gpio_init(a.pio, a.cfg.step);
+            pio_gpio_init(a.pio, a.cfg.dir);
+            reset_axis_sm(i);
+            pio_sm_config e = edge_counter_program_get_default_config(a.counter_offset);
+            sm_config_set_in_pins(&e, a.cfg.step);
+            pio_sm_init(a.pio, a.counter_sm, a.counter_offset, &e);
+        }
+        pio_sm_exec(a.pio, a.counter_sm, pio_encode_mov_not(pio_x, pio_null));
+        pio_sm_set_enabled(a.pio, a.counter_sm, true);
 
-    // X: coils stay plain low outputs until enable.
-    pio_sm_config c = xy_uln_program_get_default_config(x.offset);
-    sm_config_set_out_pins(&c, config::kCoilPin, config::kCoilPins);
-    sm_config_set_in_shift(&c, true, false, 32);   // right: `in isr, 4` rotates ISR
-    sm_config_set_out_shift(&c, true, false, 32);  // the step bit comes out first
-    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_TX);
-    sm_config_set_clkdiv_int_frac(&c, 1, 0);
-    pio_sm_init(pio0, x.sm, x.offset + xy_uln_offset_top, &c);
-    pio_sm_set_consecutive_pindirs(pio0, x.sm, config::kCoilPin, config::kCoilPins, true);
-    pio_interrupt_clear(pio0, 0);
-    pio_sm_config k = step_counter_program_get_default_config(x.counter_offset);
-    pio_sm_init(pio0, x.counter_sm, x.counter_offset, &k);
-    pio_sm_exec(pio0, x.counter_sm, pio_encode_mov_not(pio_x, pio_null));
-    pio_sm_set_enabled(pio0, x.counter_sm, true);
-    sync_coil_phase();
-
-    // Y: STEP low and DIR as it is, before PIO takes the pins. EN stays high.
-    const uint32_t step = 1u << config::kStepPin, dir = 1u << config::kDirPin;
-    pio_sm_set_pins_with_mask(pio1, y.sm, gpio_get(config::kDirPin) ? dir : 0, step | dir);
-    pio_sm_set_pindirs_with_mask(pio1, y.sm, step | dir, step | dir);
-    pio_gpio_init(pio1, config::kStepPin);
-    pio_gpio_init(pio1, config::kDirPin);
-    reset_axis_sm(kY);
-    pio_sm_config e = edge_counter_program_get_default_config(y.counter_offset);
-    sm_config_set_in_pins(&e, config::kStepPin);
-    pio_sm_init(pio1, y.counter_sm, y.counter_offset, &e);
-    pio_sm_exec(pio1, y.counter_sm, pio_encode_mov_not(pio_x, pio_null));
-    pio_sm_set_enabled(pio1, y.counter_sm, true);
-
-    for (Axis& a : axes_) {
         dma_channel_config d = dma_channel_get_default_config(a.dma);
         channel_config_set_transfer_data_size(&d, DMA_SIZE_32);
         channel_config_set_read_increment(&d, true);
@@ -127,47 +121,45 @@ const char* XyStepper::end() {
         }
         active_ = false;
     }
-    set_coils(false);
-    for (Axis& a : axes_) {
+    for (int i = 0; i < 2; ++i) {
+        Axis& a = axes_[i];
         dma_irqn_set_channel_enabled(kDmaIrqIndex, a.dma, false);
         dma_channel_abort(a.dma);
         dma_irqn_acknowledge_channel(kDmaIrqIndex, a.dma);
         pio_sm_set_enabled(a.pio, a.sm, false);
         pio_sm_set_enabled(a.pio, a.counter_sm, false);
-    }
-    // STEP and DIR become plain low outputs, as the one-motor driver leaves them.
-    for (uint pin : {config::kStepPin, config::kDirPin}) {
-        gpio_put(pin, false);
-        gpio_set_dir(pin, GPIO_OUT);
-        gpio_set_function(pin, GPIO_FUNC_SIO);
-    }
-    Axis& x = axes_[kX];
-    Axis& y = axes_[kY];
-    pio_remove_program(pio0, &xy_uln_program, x.offset);
-    pio_remove_program(pio0, &step_counter_program, x.counter_offset);
-    pio_remove_program(pio1, &xy_step_program, y.offset);
-    pio_remove_program(pio1, &edge_counter_program, y.counter_offset);
-    for (Axis& a : axes_) {
+        if (uln(i)) {
+            set_coils(i, false);
+            pio_remove_program(a.pio, &xy_uln_program, a.offset);
+            pio_remove_program(a.pio, &step_counter_program, a.counter_offset);
+            pio_interrupt_clear(a.pio, 0);
+        } else {
+            // STEP and DIR become plain low outputs, as the one-motor driver leaves them.
+            PioBatchStepper::drive_pin(a.cfg.step, false);
+            PioBatchStepper::drive_pin(a.cfg.dir, false);
+            pio_remove_program(a.pio, &xy_step_program, a.offset);
+            pio_remove_program(a.pio, &edge_counter_program, a.counter_offset);
+        }
         pio_sm_unclaim(a.pio, a.sm);
         pio_sm_unclaim(a.pio, a.counter_sm);
     }
-    pio_interrupt_clear(pio0, 0);
     return nullptr;
 }
 
-// Only while the state machine is stopped. X keeps ISR, which holds where the coils are.
+// Only while the state machine is stopped. A ULN2003 axis keeps ISR, which holds where
+// the coils are.
 void XyStepper::reset_axis_sm(int i) {
     Axis& a = axes_[i];
     pio_sm_set_enabled(a.pio, a.sm, false);
-    if (i == kX) {
+    if (uln(i)) {
         pio_sm_clear_fifos(a.pio, a.sm);
         pio_sm_exec(a.pio, a.sm, pio_encode_jmp(a.offset + xy_uln_offset_top));
         return;
     }
-    pio_sm_set_pins_with_mask(a.pio, a.sm, 0, 1u << config::kStepPin);
+    pio_sm_set_pins_with_mask(a.pio, a.sm, 0, 1u << a.cfg.step);
     pio_sm_config c = xy_step_program_get_default_config(a.offset);
-    sm_config_set_sideset_pins(&c, config::kStepPin);
-    sm_config_set_out_pins(&c, config::kDirPin, 1);
+    sm_config_set_sideset_pins(&c, a.cfg.step);
+    sm_config_set_out_pins(&c, a.cfg.dir, 1);
     sm_config_set_out_shift(&c, true, false, 32);
     sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_TX);
     sm_config_set_clkdiv_int_frac(&c, 1, 0);
@@ -179,29 +171,40 @@ void XyStepper::reset_axis_sm(int i) {
 }
 
 // IN1-IN4 follow xy_uln only while the driver is on.
-void XyStepper::set_coils(bool on) {
-    for (uint pin = config::kCoilPin; pin < config::kCoilPin + config::kCoilPins; ++pin) {
-        if (on) {
-            pio_gpio_init(pio0, pin);
-        } else {
-            gpio_put(pin, false);
-            gpio_set_dir(pin, GPIO_OUT);
-            gpio_set_function(pin, GPIO_FUNC_SIO);
-        }
+void XyStepper::set_coils(int i, bool on) {
+    const Axis& a = axes_[i];
+    for (int pin = a.cfg.coil; pin < a.cfg.coil + static_cast<int>(config::kCoilPins); ++pin) {
+        if (on) pio_gpio_init(a.pio, pin);
+        else PioBatchStepper::drive_pin(pin, false);
     }
 }
 
 // Only while xy_uln is stopped at its top. The pattern always matches the counted
 // position, as in the one-motor driver.
-void XyStepper::sync_coil_phase() {
-    const Axis& x = axes_[kX];
-    const uint32_t pattern = half_step_ ? config::kHalfStepCoils : config::kFullStepCoils;
-    const uint32_t shift = 4 * static_cast<uint32_t>((position_[kX] + coil_phase_) & 7);
-    pio_sm_set_enabled(pio0, x.sm, false);
-    pio_sm_put(pio0, x.sm, shift ? pattern >> shift | pattern << (32 - shift) : pattern);
-    pio_sm_exec(pio0, x.sm, pio_encode_pull(false, true));
-    pio_sm_exec(pio0, x.sm, pio_encode_mov(pio_isr, pio_osr));
-    pio_sm_exec(pio0, x.sm, pio_encode_mov(pio_pins, pio_isr));
+void XyStepper::sync_coil_phase(int i) {
+    const Axis& a = axes_[i];
+    const uint32_t pattern = a.cfg.half ? config::kHalfStepCoils : config::kFullStepCoils;
+    const uint32_t shift = 4 * static_cast<uint32_t>((position_[i] + coil_phase_[i]) & 7);
+    pio_sm_set_enabled(a.pio, a.sm, false);
+    pio_sm_put(a.pio, a.sm, shift ? pattern >> shift | pattern << (32 - shift) : pattern);
+    pio_sm_exec(a.pio, a.sm, pio_encode_pull(false, true));
+    pio_sm_exec(a.pio, a.sm, pio_encode_mov(pio_isr, pio_osr));
+    pio_sm_exec(a.pio, a.sm, pio_encode_mov(pio_pins, pio_isr));
+}
+
+void XyStepper::sync_coils() {
+    for (int i = 0; i < 2; ++i) {
+        if (uln(i)) sync_coil_phase(i);
+    }
+}
+
+// Every A4988's EN. Two may share one pin.
+void XyStepper::set_enable(bool on) {
+    for (const Axis& a : axes_) {
+        if (a.cfg.type == AxisType::A4988 && a.cfg.enable >= 0) {
+            gpio_put(a.cfg.enable, on != a.cfg.enable_low);
+        }
+    }
 }
 
 // ---- Driver ----
@@ -213,9 +216,11 @@ const char* XyStepper::enable() {
         if (dry_run_) return "dry run is on";
         if (enabled_) return nullptr;
         if (moving_) return "moving";
-        sync_coil_phase();
-        set_coils(true);
-        gpio_put(config::kEnablePin, false);
+        sync_coils();
+        for (int i = 0; i < 2; ++i) {
+            if (uln(i)) set_coils(i, true);
+        }
+        set_enable(true);
         enabled_ = true;
     }
     sleep_us(config::kEnableDelayUs);
@@ -225,9 +230,11 @@ const char* XyStepper::enable() {
 const char* XyStepper::disable() {
     Critical c;
     if (moving_) return "moving: use stop or abort first";
-    set_coils(false);
-    gpio_put(config::kEnablePin, true);
-    if (enabled_) position_certain_ = false;  // Y's shaft can now turn freely
+    for (int i = 0; i < 2; ++i) {
+        if (uln(i)) set_coils(i, false);  // the gearbox holds the shaft
+        else if (enabled_) position_certain_ = false;  // this shaft can now turn freely
+    }
+    set_enable(false);
     enabled_ = false;
     return nullptr;
 }
@@ -243,7 +250,7 @@ const char* XyStepper::set_dry_run(bool on) {
             else position_[i] = position_before_dry_[i];
         }
         position_certain_ = false;
-        if (!on) sync_coil_phase();
+        if (!on) sync_coils();
     }
     dry_run_ = on;
     return nullptr;
@@ -252,7 +259,7 @@ const char* XyStepper::set_dry_run(bool on) {
 const char* XyStepper::zero() {
     Critical c;
     if (moving_) return "moving";
-    coil_phase_ += position_[kX];  // the coils stay where they are
+    for (int i = 0; i < 2; ++i) coil_phase_[i] += position_[i];  // the coils stay where they are
     position_[kX] = position_[kY] = 0;
     position_certain_ = true;
     return nullptr;
@@ -433,7 +440,7 @@ void XyStepper::send(int i, int64_t now) {
         if (p->count) {
             a.dir = p->forward ? 1 : 0;
             first = 1u | a.dir << 1 | (p->count - 1) << 2;
-            second = p->period - (i == kX ? kUlnStep : high_delay_ + kStepFixed);
+            second = p->period - (uln(i) ? kUlnStep : high_delay_ + kStepFixed);
             const int direction = p->forward ? 1 : -1;
             if (!a.turn_count || a.turns[(a.turn_count - 1) % kTurns].direction != direction) {
                 a.turns[a.turn_count++ % kTurns] = {a.sent_steps, a.sent_position, direction};
@@ -442,7 +449,7 @@ void XyStepper::send(int i, int64_t now) {
             a.sent_position += direction * static_cast<int64_t>(p->count);
         } else {
             first = a.dir << 1;
-            second = p->period - (i == kX ? kUlnWait : kStepWait);
+            second = p->period - (uln(i) ? kUlnWait : kStepWait);
         }
         a.words[a.head % kWords] = first;
         a.words[(a.head + 1) % kWords] = second;
@@ -550,7 +557,7 @@ void XyStepper::halt(MoveResult result) {
     reset_axis_sm(kX);
     reset_axis_sm(kY);
     finish(result);
-    sync_coil_phase();  // it may have stopped between a step and its count
+    sync_coils();  // it may have stopped between a step and its count
 }
 
 // Interrupts must be off.
@@ -622,7 +629,10 @@ XyStatus XyStepper::status() {
     s.late_steps = planner_.late_steps(kX) + planner_.late_steps(kY);
     s.elapsed_us = moving_ ? elapsed_before_ + (start_us_ ? time_us_64() - start_us_ : 0) : elapsed_us_;
     s.result = result_;
-    s.coils = (gpio_get_all() >> config::kCoilPin) & ((1u << config::kCoilPins) - 1);
+    for (int i = 0; i < 2; ++i) {
+        const Axis& a = axes_[i];
+        s.coils[i] = active_ && uln(i) ? (gpio_get_all() >> a.cfg.coil) & ((1u << config::kCoilPins) - 1) : 0;
+    }
     return s;
 }
 

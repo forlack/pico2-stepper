@@ -1,7 +1,7 @@
 #pragma once
 // X/Y mode: two motors that move together along one path, for G-code.
-//   X: 28BYJ-48 through a ULN2003, IN1-IN4 on GP6-GP9 (xy_uln on pio0)
-//   Y: STEP/DIR driver (A4988), EN, STEP and DIR on GP2-GP4 (xy_step on pio1)
+// Each axis is a 28BYJ-48 on a ULN2003 (xy_uln) or a STEP/DIR driver (xy_step), on the
+// pins in its AxisConfig. X runs on pio0 and Y on pio1.
 //
 //   moves -> MultiAxis (look-ahead, then A2 packing for each axis) -> word ring
 //         -> DMA -> PIO, both started on the same clock cycle
@@ -15,6 +15,7 @@
 #include <cstdint>
 
 #include "hardware/pio.h"
+#include "machine.hpp"
 #include "multi_axis.hpp"
 #include "pico/time.h"
 #include "pio_batch_stepper.hpp"  // MoveResult
@@ -25,7 +26,7 @@ struct XyStatus {
     uint32_t free_moves, segments, late_steps;
     uint64_t elapsed_us;
     MoveResult result;
-    uint32_t coils;  // the real levels on IN1-IN4, IN1 = bit 0
+    uint32_t coils[2];  // ULN2003 axes: the real levels on IN1-IN4, IN1 = bit 0
 };
 
 class XyStepper {
@@ -34,10 +35,9 @@ public:
     static constexpr int32_t kMaxSteps = 1 << 23;  // per move and axis, exact as a float
 
     void init();  // once at startup: claims DMA channels and starts the timer
-    const char* start(bool half_step);  // loads the PIO programs
-    const char* end();                  // unloads them. Driver off, not moving
+    const char* start(const Machine& m);  // loads the PIO programs, again if active
+    const char* end();                    // unloads them. Driver off, not moving
     bool active() const { return active_; }
-    bool half_step() const { return half_step_; }
 
     const char* enable();  // these return nullptr on success, or an error
     const char* disable();
@@ -66,6 +66,7 @@ private:
 
     struct Turn { uint32_t edges; int64_t position; int direction; };
     struct Axis {
+        AxisConfig cfg;
         PIO pio;
         uint sm, counter_sm, offset, counter_offset;
         int dma;
@@ -99,8 +100,11 @@ private:
     int64_t progress(int i, uint32_t steps) const;
     bool stalled(int i) const;
     void clear_stall(int i);
-    void set_coils(bool on);
-    void sync_coil_phase();
+    bool uln(int i) const { return axes_[i].cfg.type == AxisType::Uln2003; }
+    void set_coils(int i, bool on);
+    void sync_coil_phase(int i);
+    void sync_coils();  // every ULN2003 axis
+    void set_enable(bool on);
     uint32_t sm_mask(int i) const { return 1u << axes_[i].sm; }
     uint64_t played_cycles() const;
 
@@ -109,14 +113,14 @@ private:
     Axis axes_[2]{};
     repeating_timer_t timer_{};
     uint32_t clock_hz_ = 0, high_delay_ = 0;
-    bool active_ = false, half_step_ = true;
+    bool active_ = false;
 
     bool enabled_ = false, dry_run_ = false, moving_ = false, position_certain_ = true;
     bool segment_running_ = false, prefilling_ = false, stop_requested_ = false;
     bool finished_event_ = false;
     MoveResult stop_reason_ = MoveResult::Stopped, result_ = MoveResult::None;
     int64_t position_[2]{}, position_before_dry_[2]{};
-    int64_t coil_phase_ = 0;  // added to X's position to pick the coil pattern
+    int64_t coil_phase_[2]{};  // added to a position to pick the coil pattern
     uint64_t start_us_ = 0, first_waiting_us_ = 0, elapsed_before_ = 0, elapsed_us_ = 0;
     int64_t queue_cycles_ = 0;
     uint32_t segments_ = 0;

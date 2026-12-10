@@ -27,6 +27,27 @@ From a quick web search on 2026-12-01, not a full review. **Not proven to be new
 - **First:** show that it helps on real motors (A vs A2 noise, stalls and lost steps), and
   compare it with existing firmware on the same board. It needs a license before sharing.
 
+## Wall plotter: two ULN2003s and WiFi
+
+A hanging wall plotter with two unipolar 28BYJ-48s on ULN2003 boards, run from 5 V and a
+battery. A config file can describe it (`config/xy-two-uln2003.cfg`), but **no two-ULN2003
+setup has run on a Pico yet**. The G-code and WiFi parts would live in a separate project
+that uses this firmware. Ideas so far, none built:
+- **Cord lengths.** The motors don't move in X and Y. Each X/Y point becomes two cord
+  lengths, after cutting lines into short pieces (about 1 mm), because a straight line
+  bends in cord lengths.
+- **WiFi, with the plot stored on the board.** Streaming live over WiFi would stall: the Pico
+  only queues about 20 ms. Suggested start: the PC parses the G-code and saves the `j ...`
+  commands (plus pauses) to a file, an ESP32 (C3, S3 or WROOM) stores it and sends it to the
+  Pico over UART as the Pico has room. Later, the Pico could parse G-code itself, as grbl
+  and Marlin do, so the ESP32 is only a WiFi file store. That needs a C++ G-code parser.
+- **Which chip does the maths.** The planner (`cpp/motion`) uses float and double. The
+  RP2350 has a float FPU and a double coprocessor (DCP). The ESP32, S3 and WROOM do float in
+  hardware and double in software, and the C3 does both in software.
+- **Power.** Estimate, not measured: about 0.5 A at 5 V for both motors holding in full step
+  plus the Pico. The motors hold the whole time, because the pen hangs on the cords.
+- **Pen lift.** A servo needs one more pin.
+
 ## Other boards
 
 Support boards other than the Pico, for example the ESP32, which has no PIO. **Why:** WiFi.

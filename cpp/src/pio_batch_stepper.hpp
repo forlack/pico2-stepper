@@ -2,6 +2,7 @@
 #include <cstdint>
 
 #include "hardware/pio.h"
+#include "machine.hpp"
 #include "path_planner.hpp"
 #include "pico/time.h"
 #include "planner.hpp"
@@ -22,7 +23,7 @@ struct StepperStatus {
     bool dir_pin;              // the real level on the DIR pin
     uint32_t cores;            // used by the newest move
     MoveResult result;
-    uint32_t coils;            // the real levels on IN1-IN4 (GP6-GP9), IN1 = bit 0
+    uint32_t coils;            // ULN2003: the real levels on IN1-IN4, IN1 = bit 0
 };
 
 // What the motor is wired to. Only that driver's PIO programs are loaded.
@@ -70,11 +71,13 @@ struct SpinResult {
 class PioBatchStepper {
 public:
     PioBatchStepper();
-    static void init_pins_safe();  // call first: driver off, STEP low, coils off
-    void init();                   // starts with the A4988 programs
+    static void init_pins_safe();  // call first: the default pins off and low
+    void init();                   // starts with the A4988 programs, on the default pins
 
-    // Only while not moving and with the driver off. half_step: ULN2003 only.
-    const char* set_driver(Driver driver, bool half_step);
+    // Loads only this driver's PIO programs, on its pins. Type None unloads them. Only
+    // while not moving and with the driver off.
+    const char* set_driver(const AxisConfig& axis);
+    static void drive_pin(int pin, bool level);  // a plain output at this level
     Driver driver() const { return driver_; }
     bool half_step() const { return half_step_; }
 
@@ -152,6 +155,7 @@ private:
     void load_uln();
     void unload_uln();
     void set_coils(bool on);  // ULN2003: connect IN1-IN4 to PIO, or hold them low
+    void set_enable(bool on); // A4988: EN, if it has one
     void sync_coil_phase();   // ULN2003: point the coil pattern at position_
 
     static PioBatchStepper* instance_;
@@ -159,6 +163,7 @@ private:
     uint sm_ = 0, counter_sm_ = 0, offset_ = 0, before_offset_ = 0, joined_offset_ = 0, fast_offset_ = 0;
     uint counter_offset_ = 0, uln_offset_ = 0;
     Driver driver_ = Driver::A4988;
+    AxisConfig axis_ = machine::default_a4988();  // pins of the loaded driver
     bool half_step_ = true;
     int dma_ = -1;
     uint32_t clock_hz_, high_delay_;

@@ -14,6 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import dashboard
+import machine
 
 
 class FakePico:
@@ -24,7 +25,8 @@ class FakePico:
         self.leftover = leftover  # half-typed command from another program
         self.commands, self.silent, self.reject = [], False, None
         self.params = dict(speed=800.0, accel=1600.0, start=80.0, batch_us=2000, queue_us=20000,
-                           limit_us=10.0, a2=0, driver="a4988", coils="half", axes="one")
+                           limit_us=10.0, a2=0, driver="a4988", coils="half", axes="one",
+                           machine="x a4988 3 4 !2")
         self.enabled = self.moving = self.never_stops = False
         self.position, self.target, self.result = 0, 0, "none"
         self.position_y, self.begin_weight = 0, None  # X/Y mode
@@ -135,22 +137,17 @@ class FakePico:
             if args[0] == self.reject:
                 return self.out(type="error", message="rejected")
             self.params[args[0]] = float(args[1])
-        if cmd == "driver":
+        if cmd == "axes" and args:  # like the Pico: the words come back in params
             if self.enabled or self.moving:
                 return self.out(type="error", message="disable the driver first")
-            self.params["driver"] = args[0]
-            if args[0] == "uln2003":
-                self.params["coils"] = args[1]
-        if cmd == "xy":
-            if self.enabled or self.moving:
-                return self.out(type="error", message="disable the driver first")
-            self.params["axes"] = "xy" if args[0] == "on" else "one"
-            self.params["driver"] = "none" if args[0] == "on" else "a4988"
-            if args[0] == "on":
-                self.params["coils"] = args[1]
+            xy = "y" in args
+            self.params.update(machine=" ".join(args), axes="xy" if xy else "one",
+                               driver="none" if xy else args[1])
+            if args[1] == "uln2003":
+                self.params["coils"] = args[3]
         if cmd == "zero":
             self.position_y = 0
-        if cmd in ("set", "params", "driver", "xy"):
+        if cmd in ("set", "params", "axes"):
             return self.out(type="params", **self.params)
         if cmd == "disable" and self.moving:
             return self.out(type="error", message="moving")
@@ -166,8 +163,18 @@ class FakePico:
         return [c for c in self.commands if c.split()[0] == word]
 
 
-def open_app(fake):
+SHOW = len(sys.argv) > 1  # only a screenshot needs the window on the screen
+
+
+def new_root():
     root = tk.Tk()
+    if not SHOW:
+        root.withdraw()  # the tests work the same without showing it
+    return root
+
+
+def open_app(fake):
+    root = new_root()
     app = dashboard.App(root, fake.port)
     pump(root, lambda: app.status and app.vars["speed"].get())
     return root, app
@@ -209,7 +216,7 @@ def test_gcode():
     progress = lambda: app.gcode_progress.cget("text")
     fake = FakePico()
     root, app = open_app(fake)
-    assert app.microsteps == 4
+    assert app.steps_per_turn == 800 and app.machine_path.name == "a4988.cfg"
 
     # Check works with the driver off, but Run doesn't.
     assert app.run_button.instate(["disabled"])
@@ -235,7 +242,7 @@ def test_gcode():
     saved = json.loads(dashboard.CONFIG.read_text())
     assert saved["gcode"] == dict(max_rpm=200, max_rpm_s=1200, mm_per_turn=30, y_max_rpm=50,
                                   y_mm_per_turn=30, cores=1)
-    assert saved["microsteps"] == 4 and "100.0 mm/s (200 RPM)" in result()
+    assert saved["machine"].endswith("a4988.cfg") and "100.0 mm/s (200 RPM)" in result()
     for name, value in (("max_rpm", "0"), ("max_rpm", "nan"), ("max_rpm", "abc"),
                         ("max_rpm", "11251"), ("max_rpm_s", "-1"), ("max_rpm_s", "150001"),
                         ("mm_per_turn", "0"), ("mm_per_turn", "inf"), ("max_rpm_s", "")):
@@ -392,29 +399,50 @@ def test_gcode():
     dashboard.CONFIG.unlink()
 
 
+def write_config(name, text):
+    path = dashboard.CONFIG.parent / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+XY_CONFIG = """
+[stepper_x]
+driver: uln2003
+pins: gpio6, gpio7, gpio8, gpio9
+[stepper_y]
+driver: a4988
+step_pin: gpio3
+dir_pin: gpio4
+enable_pin: !gpio2
+microsteps: 4
+full_steps_per_rotation: 2048
+"""
+
+
 def test_xy():
     """X: 28BYJ-48 on the ULN2003 (4,096 half steps a turn). Y: bipolar 28BYJ-48 on the
     A4988 at 1/4 (8,192 a turn). Both 30 mm a turn."""
     result = lambda: app.gcode_result.cget("text")
+    path = write_config("xy.cfg", XY_CONFIG)
     fake = FakePico()
     root, app = open_app(fake)
-    app.driver_choice.set("28BYJ-48 + ULN2003")
-    app.change_driver()
-    pump(root, lambda: fake.params["driver"] == "uln2003")
-    assert not app.y_microstep_box.winfo_ismapped()
-    app.y_driver_choice.set("28BYJ-48 bipolar + A4988")
-    app.change_y_driver()
-    pump(root, lambda: fake.xy and fake.params["coils"] == "half")
+    assert not app.y_summary.grid_info()  # hidden with one motor
+    app.change_machine(path)
+    pump(root, lambda: fake.xy and fake.params["machine"] == "x uln2003 6 half y a4988 3 4 !2")
     assert app.xy and app.y_steps_per_turn == 8192 and app.steps_per_turn == 4096
-    assert app.driver_label.cget("text") == "X driver"
-    # X can't leave the ULN2003 while Y is set.
-    app.driver_choice.set("A4988 (STEP/DIR)")
-    app.change_driver()
-    assert app.driver == "uln2003" and app.driver_choice.get() == "28BYJ-48 + ULN2003"
+    assert app.x_label.cget("text") == "X" and app.machine_choice.get() == "xy.cfg"
+    assert app.y_summary.cget("text") == "A4988: STEP 3, DIR 4, EN !2 · 1/4 · 8,192/turn"
+    # A bad file changes nothing.
+    bad = write_config("bad.cfg", XY_CONFIG.replace("step_pin: gpio3", "step_pin: gpio7"))
+    app.change_machine(bad)
+    assert app.machine_path == path and "gpio7 is used twice" in app.log_box.get("1.0", "end")
+    assert fake.sent("axes") == ["axes " + app.machine.words()]
 
     # A Y jog is a joined move of Y alone, in Y's own microsteps.
     app.enable_button.invoke()
     pump(root, lambda: app.status["enabled"] and app.forward.instate(["!disabled"]))
+    assert app.machine_box.instate(["disabled"]) and app.reload_button.instate(["disabled"])
     app.move_axis.set("Y")
     app.unit.set("turns")
     app.distance.set("1")
@@ -436,19 +464,25 @@ def test_xy():
     assert fake.begin_weight == 0.5 and fake.sent("set")[-1].startswith("set corner")
     assert fake.position == 0 and fake.position_y == -8192
     saved = json.loads(dashboard.CONFIG.read_text())
-    assert saved["y_driver"] == "byj_a4988" and saved["coil_steps"] == 2
+    assert saved["machine"] == str(path) and "driver" not in saved
     app.send("disable")
     pump(root, lambda: not app.status["enabled"])
     close(root, app)
 
-    # A reset Pico starts with one motor, so the dashboard turns X/Y mode on again.
+    # A reset Pico starts with one motor, so the dashboard sends the machine again.
     fake = FakePico()
     root, app = open_app(fake)
     pump(root, lambda: fake.xy)
-    app.y_driver_choice.set("None (one motor)")
-    app.change_y_driver()
+    app.change_machine(machine.CONFIG_DIR / "xy-two-uln2003.cfg")
+    pump(root, lambda: fake.params["machine"] == "x uln2003 6 half y uln2003 10 half")
+    assert app.y_steps_per_turn == 4096
+    # Editing the file and clicking Reload sends it again.
+    path.write_text(XY_CONFIG.replace("gpio6, gpio7, gpio8, gpio9", "gpio13, gpio12, gpio11, gpio10"))
+    app.change_machine(path)
+    pump(root, lambda: fake.params["machine"] == "x uln2003 10 half rev y a4988 3 4 !2")
+    app.change_machine(machine.CONFIG_DIR / "byj-uln2003.cfg")
     pump(root, lambda: not fake.xy and fake.params["driver"] == "uln2003")
-    assert not app.xy and app.driver_label.cget("text") == "Driver"
+    assert not app.xy and app.x_label.cget("text") == "Motor"
     close(root, app)
     dashboard.CONFIG.unlink()
 
@@ -504,7 +538,7 @@ def main():
     app.distance.set("bad")
     assert "check" in app.estimate.cget("text")
     app.distance.set("2.5")
-    if len(sys.argv) > 1:  # optional screenshot path
+    if SHOW:  # optional screenshot path
         pump(root, lambda: True)
         end = time.monotonic() + 0.7
         pump(root, lambda: time.monotonic() > end)
@@ -581,6 +615,8 @@ def main():
     assert len(warnings) == 1
 
     # Microstepping keeps the shaft motion the same, is saved, and needs the driver off.
+    fine = write_config("fine.cfg", (machine.CONFIG_DIR / "a4988.cfg").read_text()
+                        .replace("microsteps: 4", "microsteps: 16"))
     fake = FakePico()
     root, app = open_app(fake)
     assert app.steps_per_turn == 800
@@ -590,8 +626,9 @@ def main():
     app.vars["speed"].set("60")
     app.unit.set("microsteps")
     app.distance.set("400")
-    app.microstep_choice.set("1/16")
-    app.microstep_box.event_generate("<<ComboboxSelected>>")
+    app.machine_choice.set("fine.cfg")
+    app.machine_box.configure(values=list(app._machine_files()) + ["fine.cfg"])
+    app.change_machine(fine)
     pump(root, lambda: fake.params["start"] == 320)
     assert fake.params["speed"] == 3200 and fake.params["accel"] == 6400
     assert [app.vars[n].get() for n in ("speed", "accel", "start")] == ["60", "120", "6"]
@@ -604,13 +641,12 @@ def main():
         app.read_settings()
         raise SystemExit("2813 RPM should be rejected at 1/16")
     except ValueError as error:
-        assert "2,812.5 at 1/16" in str(error), error
+        assert "2,812.5 at 1/16 microstepping" in str(error), error
     app.vars["speed"].set("60")
     app.enable()
-    pump(root, lambda: app.status["enabled"] and app.microstep_box.instate(["disabled"]))
-    app.microstep_choice.set("1/2")
-    app.change_microsteps()
-    assert app.microsteps == 16 and app.microstep_choice.get() == "1/16"
+    pump(root, lambda: app.status["enabled"] and app.machine_box.instate(["disabled"]))
+    app.change_machine(machine.CONFIG_DIR / "a4988.cfg")
+    assert app.steps_per_turn == 3200 and app.machine_choice.get() == "fine.cfg"
     app.unit.set("turns")
     app.distance.set("1")
     app.start_move(1)
@@ -618,62 +654,63 @@ def main():
     assert fake.sent("move") == ["move 3200"]
     close(root, app)
     root, app = open_app(fake)
-    assert app.microsteps == 16 and app.vars["speed"].get() == "60"
+    assert app.steps_per_turn == 3200 and app.vars["speed"].get() == "60"
     close(root, app)
-    for text in ("broken", "[]", '{"microsteps": 5}'):
+    for text in ("broken", "[]", '{"microsteps": 5}', '{"machine": "/no/such.cfg"}'):
         dashboard.CONFIG.write_text(text)
-        assert app._load_microsteps() == 4
+        assert app._load_machine(None)[0].name == "a4988.cfg"
+    assert "Can't open /no/such.cfg" in app.early_log[-1]
+    # Settings from before config files pick the matching example.
+    dashboard.CONFIG.write_text('{"driver": "uln2003", "y_driver": "byj_a4988"}')
+    assert app._load_machine(None)[0].name == "xy-byj.cfg"
+    dashboard.CONFIG.write_text('{"driver": "byj_a4988"}')
+    assert app._load_machine(None)[0].name == "byj-bipolar-a4988.cfg"
+    dashboard.CONFIG.unlink()
 
     # 28BYJ-48 on a ULN2003: the Pico is told, and one turn is 4,096 half steps.
     fake = FakePico()
     root, app = open_app(fake)
-    assert not fake.sent("driver")  # the Pico already has the A4988
-    app.driver_choice.set("28BYJ-48 + ULN2003")
-    app.driver_box.event_generate("<<ComboboxSelected>>")
+    assert not fake.sent("axes")  # the Pico already has the A4988
+    app.change_machine(machine.CONFIG_DIR / "byj-uln2003.cfg")
     pump(root, lambda: fake.params["driver"] == "uln2003")
-    assert fake.params["coils"] == "half" and app.microstep_choice.get() == "Half step"
-    assert app.steps_per_turn == 4096
-    assert app.microstep_label.cget("text") == "Stepping"
+    assert fake.params["coils"] == "half" and app.steps_per_turn == 4096
     app.enable()
-    pump(root, lambda: app.status["enabled"] and app.driver_box.instate(["disabled"]))
+    pump(root, lambda: app.status["enabled"] and app.machine_box.instate(["disabled"]))
     app.unit.set("turns")
     app.distance.set("1")
     app.start_move(1)
     pump(root, lambda: fake.sent("move"))
     assert fake.sent("move") == ["move 4096"]
     close(root, app)
-    # A reset Pico starts with the A4988, so the dashboard sets the driver again.
+    # A reset Pico starts with the A4988, so the dashboard sends the machine again.
     fake = FakePico()
     root, app = open_app(fake)
     pump(root, lambda: fake.params["driver"] == "uln2003")
-    assert app.uln and app.microsteps == 2
-    app.microstep_choice.set("Full step")
-    app.change_microsteps()
+    full = write_config("full.cfg", (machine.CONFIG_DIR / "byj-uln2003.cfg").read_text()
+                        .replace("stepping: half", "stepping: full"))
+    app.change_machine(full)
     pump(root, lambda: fake.params["coils"] == "full")
     assert app.steps_per_turn == 2048
     app.unit.set("turns")
     app.distance.set("5")
     assert app.read_inputs(1)[1] == 10240
-    app.driver_choice.set("A4988 (STEP/DIR)")
-    app.change_driver()
+    app.change_machine(machine.CONFIG_DIR / "a4988.cfg")
     pump(root, lambda: fake.params["driver"] == "a4988")
-    assert app.microsteps == 4 and app.microstep_choice.get() == "1/4"  # its own setting
-    assert app.microstep_label.cget("text").startswith("Microstepping")
-    # The bipolar 28BYJ-48 runs on the A4988, with the A4988's microstepping.
-    app.driver_choice.set("28BYJ-48 bipolar + A4988")
-    app.change_driver()
-    assert fake.params["driver"] == "a4988" and app.steps_per_turn == 2048 * 4
+    assert app.steps_per_turn == 800
+    # The bipolar 28BYJ-48 is an A4988 to the Pico: only steps per turn differ.
+    app.change_machine(machine.CONFIG_DIR / "byj-bipolar-a4988.cfg")
+    assert app.steps_per_turn == 2048 * 8
     close(root, app)
     fake = FakePico()
     root, app = open_app(fake)
-    assert app.driver == "byj_a4988" and not app.uln and app.microsteps == 4
-    assert not fake.sent("driver")  # the Pico already has the A4988
+    assert app.machine_path.name == "byj-bipolar-a4988.cfg" and app.steps_per_turn == 16384
+    assert not fake.sent("axes")  # the Pico already has the A4988
     close(root, app)
 
     # Older firmware without A2: say so, and keep working.
     fake = FakePico()
     del fake.params["a2"]
-    root = tk.Tk()
+    root = new_root()
     app = dashboard.App(root, fake.port)
     pump(root, lambda: "older firmware" in app.log_box.get("1.0", "end") and app.status)
     close(root, app)

@@ -6,6 +6,7 @@
 #include <cstring>
 
 #include "config.hpp"
+#include "machine.hpp"
 #include "hardware/clocks.h"
 #include "pico/bootrom.h"
 #include "pico/stdlib.h"
@@ -14,6 +15,14 @@
 
 namespace {
 XyStepper xy;  // X/Y mode, when active: every motion command goes to it
+Machine wiring = [] {  // what is loaded. The PC sends its config file with `axes`
+    Machine m;
+    m.axis[0] = machine::default_a4988();
+    return m;
+}();
+
+// Commands and replies use the machine's directions: `rev` flips an axis's motor.
+int sign(int axis) { return wiring.axis[axis].rev ? -1 : 1; }
 MotionParams params;
 double corner_speed = 400;  // X/Y joined moves: through a 90 degree corner
 uint32_t queue_us = 20000;
@@ -41,7 +50,7 @@ void print_status(PioBatchStepper& motor, const char* type) {
            "\"queued_packets\":%lu,\"planned_packets\":%lu,\"late_steps\":%lu,\"joined\":%s,"
            "\"free_moves\":%lu,\"segments\":%lu,\"dir_pin\":%d,\"cores\":%lu,\"result\":\"%s\","
            "\"coils\":%lu}\n",
-           type, b(s.moving), b(s.enabled), b(s.dry_run), s.position, b(s.position_certain),
+           type, b(s.moving), b(s.enabled), b(s.dry_run), sign(0) * s.position, b(s.position_certain),
            s.planned_speed, (unsigned long)s.planned_steps, (unsigned long)s.emitted_steps,
            s.planned_us, s.elapsed_us, (unsigned long)s.queued_packets,
            (unsigned long)s.planned_packets, (unsigned long)s.late_steps, b(s.joined),
@@ -56,26 +65,29 @@ void print_xy_status(const char* type) {
     printf("{\"type\":\"%s\",\"axes\":\"xy\",\"moving\":%s,\"enabled\":%s,\"dry\":%s,"
            "\"position\":%lld,\"position_y\":%lld,\"position_certain\":%s,\"planned_speed\":0,"
            "\"elapsed_us\":%llu,\"queued_packets\":0,\"late_steps\":%lu,\"joined\":%s,"
-           "\"free_moves\":%lu,\"segments\":%lu,\"result\":\"%s\",\"coils\":%lu}\n",
-           type, b(s.moving), b(s.enabled), b(s.dry_run), s.position[XyStepper::kX],
-           s.position[XyStepper::kY], b(s.position_certain), s.elapsed_us,
+           "\"free_moves\":%lu,\"segments\":%lu,\"result\":\"%s\",\"coils\":%lu,"
+           "\"coils_y\":%lu}\n",
+           type, b(s.moving), b(s.enabled), b(s.dry_run), sign(0) * s.position[XyStepper::kX],
+           sign(1) * s.position[XyStepper::kY], b(s.position_certain), s.elapsed_us,
            (unsigned long)s.late_steps, b(s.joined), (unsigned long)s.free_moves,
-           (unsigned long)s.segments, result_name(s.result), (unsigned long)s.coils);
+           (unsigned long)s.segments, result_name(s.result), (unsigned long)s.coils[0],
+           (unsigned long)s.coils[1]);
 }
 
-void print_params(PioBatchStepper& motor) {
-    const Driver driver = motor.driver();
-    const char* name = xy.active() ? "none" : driver == Driver::Uln2003 ? "uln2003" : "a4988";
-    const bool half = xy.active() ? xy.half_step() : motor.half_step();
+void print_params(PioBatchStepper&) {
+    const AxisConfig& x = wiring.axis[0];
+    const char* name = xy.active() ? "none" : x.type == AxisType::Uln2003 ? "uln2003" : "a4988";
+    char axes[96];
+    machine::format(wiring, axes, sizeof axes);
     printf("{\"type\":\"params\",\"speed\":%.3f,\"accel\":%.3f,\"start\":%.3f,"
            "\"batch_us\":%lu,\"queue_us\":%lu,\"a2\":%d,\"limit_us\":%.3f,"
            "\"cores\":%lu,\"batch_steps\":%lu,\"driver\":\"%s\",\"coils\":\"%s\","
-           "\"axes\":\"%s\",\"corner\":%.3f}\n",
+           "\"axes\":\"%s\",\"corner\":%.3f,\"machine\":\"%s\"}\n",
            params.speed, params.accel, params.start_speed,
            (unsigned long)params.batch_us, (unsigned long)queue_us,
            params.merged ? 1 : 0, params.limit_us, (unsigned long)cores,
-           (unsigned long)params.max_batch_steps, name, half ? "half" : "full",
-           xy.active() ? "xy" : "one", corner_speed);
+           (unsigned long)params.max_batch_steps, name, x.half ? "half" : "full",
+           xy.active() ? "xy" : "one", corner_speed, axes);
 }
 
 void reply(const char* error) {
@@ -158,6 +170,8 @@ void handle_xy_joined(bool moves) {
                 reply("usage: j DX DY SPEED [DX DY SPEED ...] (up to 8), speed 1..1000000");
                 return;
             }
+            list[count].d[0] *= sign(0);
+            list[count].d[1] *= sign(1);
             list[count++].speed = speed;
         }
         error = count ? xy.add_joined(list, count) : "no moves";
@@ -184,16 +198,67 @@ void handle_xy_joined(bool moves) {
     else printf("{\"type\":\"joined\",\"free_moves\":%lu}\n", (unsigned long)xy.status().free_moves);
 }
 
-// xy on half|full: X/Y mode (X: ULN2003, Y: A4988). xy off: back to one motor (A4988).
-void handle_xy(PioBatchStepper& motor, const char* a, const char* b) {
-    const char* error = "usage: xy on half|full | xy off";
-    if (a && !strcmp(a, "on") && b && (!strcmp(b, "half") || !strcmp(b, "full"))) {
-        error = xy.active() ? nullptr : motor.set_driver(Driver::None, motor.half_step());
-        if (!error) error = xy.start(!strcmp(b, "half"));
-    } else if (a && !strcmp(a, "off") && !b) {
-        error = xy.end();
-        if (!error) error = motor.set_driver(Driver::A4988, motor.half_step());
+// Unloads what is loaded and loads m: X/Y mode if it has a Y driver, otherwise one motor.
+// Driver off and not moving.
+const char* apply(PioBatchStepper& motor, const Machine& m) {
+    if (xy.active()) {
+        if (const char* error = xy.end()) return error;
+    } else {
+        const StepperStatus s = motor.status();
+        if (s.moving) return "moving";
+        if (s.enabled) return "disable the driver first";
     }
+    const char* error = m.xy() ? motor.set_driver(AxisConfig{}) : motor.set_driver(m.axis[0]);
+    if (!error && m.xy()) error = xy.start(m);
+    if (!error) wiring = m;
+    return error;
+}
+
+// axes [x DRIVER ... [y DRIVER ...]]: what each axis is wired to (machine.hpp).
+void handle_axes(PioBatchStepper& motor) {
+    const char* words[16];
+    int count = 0;
+    while (const char* word = strtok(nullptr, " \t")) {
+        if (count == 16) {
+            reply("too many words");
+            return;
+        }
+        words[count++] = word;
+    }
+    const char* error = nullptr;
+    if (count) {
+        Machine m;
+        error = machine::parse(words, count, m);
+        if (!error) error = apply(motor, m);
+    }
+    if (error) reply(error);
+    else print_params(motor);
+}
+
+// Shortcuts for the default wiring: A4988 on GP2-GP4, ULN2003 on GP6-GP9.
+//   driver a4988 | driver uln2003 half|full: one motor
+//   xy on half|full: X on the ULN2003, Y on the A4988. xy off: the A4988 alone
+void handle_shortcut(PioBatchStepper& motor, const char* cmd, const char* a, const char* b) {
+    const bool driver = !strcmp(cmd, "driver");
+    const bool mode = b && (!strcmp(b, "half") || !strcmp(b, "full"));
+    Machine m;
+    const char* error = driver ? "usage: driver a4988 | driver uln2003 half|full"
+                               : "usage: xy on half|full | xy off";
+    if (driver && a && !strcmp(a, "a4988") && !b) {
+        m.axis[0] = machine::default_a4988();
+        error = nullptr;
+    } else if (driver && a && !strcmp(a, "uln2003") && mode) {
+        m.axis[0] = machine::default_uln2003(!strcmp(b, "half"));
+        error = nullptr;
+    } else if (!driver && a && !strcmp(a, "on") && mode) {
+        m.axis[0] = machine::default_uln2003(!strcmp(b, "half"));
+        m.axis[1] = machine::default_a4988();
+        error = nullptr;
+    } else if (!driver && a && !strcmp(a, "off") && !b) {
+        m.axis[0] = machine::default_a4988();
+        error = nullptr;
+    }
+    if (!error) error = apply(motor, m);
     if (error) reply(error);
     else print_params(motor);
 }
@@ -229,7 +294,7 @@ void handle_xy_mode(const char* cmd, const char* a) {
         }
     } else if (is("help")) {
         printf("{\"type\":\"help\",\"commands\":\"X/Y mode: status | params | set NAME VALUE | "
-               "enable | disable | dry on/off | xy on half/full | xy off | join begin [ACCEL [Y_WEIGHT]] | "
+               "enable | disable | dry on/off | axes ... | xy on half/full | xy off | join begin [ACCEL [Y_WEIGHT]] | "
                "join end | j DX DY SPEED ... | stop | abort | zero | bootsel\"}\n");
     } else {
         reply("not in X/Y mode: send xy off first");
@@ -252,6 +317,7 @@ void handle_joined(PioBatchStepper& motor, bool moves) {
                 reply("usage: j STEPS SPEED [STEPS SPEED ...], speed 1..150000");
                 return;
             }
+            list[count].steps *= sign(0);
             list[count++].speed = speed;
         }
         error = count ? motor.add_joined(list, count) : "no moves";
@@ -282,13 +348,17 @@ void handle(PioBatchStepper& motor, char* line) {
         handle_joined(motor, cmd[1] == 0);
         return;
     }
+    if (!strcmp(cmd, "axes")) {
+        handle_axes(motor);
+        return;
+    }
     const char* a = strtok(nullptr, " \t");
     const char* b = strtok(nullptr, " \t");
     const char* c = strtok(nullptr, " \t");
     const auto is = [&](const char* name) { return !strcmp(cmd, name); };
 
-    if (is("xy")) {
-        handle_xy(motor, a, b);
+    if (is("xy") || is("driver")) {
+        handle_shortcut(motor, cmd, a, b);
     } else if (is("params")) {
         print_params(motor);
     } else if (is("set")) {
@@ -303,16 +373,6 @@ void handle(PioBatchStepper& motor, char* line) {
         print_params(motor);
     } else if (is("set")) {
         const char* error = set_param(a, b);
-        if (error) reply(error);
-        else print_params(motor);
-    } else if (is("driver")) {
-        // Loads only that driver's PIO programs. Driver off and not moving.
-        const char* error = "usage: driver a4988 | driver uln2003 half|full";
-        if (a && !strcmp(a, "a4988") && !b) {
-            error = motor.set_driver(Driver::A4988, motor.half_step());
-        } else if (a && !strcmp(a, "uln2003") && b && (!strcmp(b, "half") || !strcmp(b, "full"))) {
-            error = motor.set_driver(Driver::Uln2003, !strcmp(b, "half"));
-        }
         if (error) reply(error);
         else print_params(motor);
     } else if (is("enable")) {
@@ -331,7 +391,7 @@ void handle(PioBatchStepper& motor, char* line) {
         }
         MotionParams p = params;
         if (is("move_const")) p.accel = 0;
-        reply(motor.move(steps, p, queue_us));
+        reply(motor.move(sign(0) * steps, p, queue_us));
     } else if (is("bench")) {
         // Constant rate through the whole pipeline, one step every PERIOD cycles.
         double period;
@@ -348,7 +408,7 @@ void handle(PioBatchStepper& motor, char* line) {
         p.accel = 0;
         p.speed = clock_get_hz(clk_sys) / period;
         pulse.period = static_cast<uint32_t>(period);
-        reply(motor.move(steps, p, queue_us, pulse));
+        reply(motor.move(sign(0) * steps, p, queue_us, pulse));
     } else if (is("spin")) {
         double iterations;
         SpinResult r;
@@ -398,7 +458,7 @@ void handle(PioBatchStepper& motor, char* line) {
         }
     } else if (is("help")) {
         printf("{\"type\":\"help\",\"commands\":\"status | params | set NAME VALUE | enable | "
-               "disable | dry on/off | driver a4988 | driver uln2003 half/full | xy on half/full | move N | move_const N | join begin/end | j STEPS SPEED ... | bench PERIOD STEPS [fast/fastpad] | spin N [idle] | profile | stop | abort | zero | bootsel\"}\n");
+               "disable | dry on/off | axes ... | driver a4988 | driver uln2003 half/full | xy on half/full | move N | move_const N | join begin/end | j STEPS SPEED ... | bench PERIOD STEPS [fast/fastpad] | spin N [idle] | profile | stop | abort | zero | bootsel\"}\n");
     } else {
         reply("unknown command: try help");
     }

@@ -8,7 +8,7 @@ pico_sdk_init()
 
 add_executable(stepper src/main.cpp src/planner.cpp src/merged_packer.cpp
     src/path_planner.cpp motion/path.cpp motion/a2_packer.cpp src/pio_batch_stepper.cpp
-    src/xy_stepper.cpp motion/multi_axis.cpp)
+    src/xy_stepper.cpp src/machine.cpp motion/multi_axis.cpp)
 target_include_directories(stepper PRIVATE ${CMAKE_CURRENT_LIST_DIR}/motion)
 pico_generate_pio_header(stepper ${CMAKE_CURRENT_LIST_DIR}/src/stepper.pio)
 target_compile_options(stepper PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)

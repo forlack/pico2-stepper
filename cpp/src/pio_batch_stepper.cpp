@@ -121,19 +121,32 @@ void PioBatchStepper::init() {
 
 // ---- drivers: only the chosen one's programs are in PIO ----
 
-const char* PioBatchStepper::set_driver(Driver driver, bool half_step) {
+// Pins no longer used stay as they are: EN off, STEP, DIR and coils low.
+const char* PioBatchStepper::set_driver(const AxisConfig& axis) {
     MotionLock lock;
     if (moving_) return "moving";
     if (enabled_) return "disable the driver first";
-    half_step_ = half_step;  // the coil pattern is loaded again on enable
-    if (driver != driver_) {
-        if (uln()) unload_uln();
-        else if (driver_ == Driver::A4988) unload_a4988();
-        driver_ = driver;
-        if (uln()) load_uln();
-        else if (driver_ == Driver::A4988) load_a4988();
-    }
+    if (uln()) unload_uln();
+    else if (driver_ == Driver::A4988) unload_a4988();
+    axis_ = axis;
+    half_step_ = axis.half;
+    driver_ = axis.type == AxisType::A4988 ? Driver::A4988
+            : axis.type == AxisType::Uln2003 ? Driver::Uln2003 : Driver::None;
+    if (uln()) load_uln();
+    else if (driver_ == Driver::A4988) load_a4988();
     return nullptr;
+}
+
+// Sets the level before the pin becomes an output, so EN never turns on by accident.
+void PioBatchStepper::drive_pin(int pin, bool level) {
+    if (pin < 0) return;
+    gpio_put(pin, level);
+    gpio_set_dir(pin, GPIO_OUT);
+    gpio_set_function(pin, GPIO_FUNC_SIO);
+}
+
+void PioBatchStepper::set_enable(bool on) {
+    if (axis_.enable >= 0) gpio_put(axis_.enable, on != axis_.enable_low);
 }
 
 void PioBatchStepper::load_a4988() {
@@ -141,14 +154,17 @@ void PioBatchStepper::load_a4988() {
     before_offset_ = pio_add_program(pio_, &step_before_program);
     joined_offset_ = pio_add_program(pio_, &step_joined_program);
     fast_offset_ = pio_add_program(pio_, &step_fast_program);
+    drive_pin(axis_.enable, axis_.enable_low);  // off
+    drive_pin(axis_.step, false);
+    drive_pin(axis_.dir, false);
     reset_generator();
-    pio_gpio_init(pio_, config::kStepPin);
+    pio_gpio_init(pio_, axis_.step);
 
     counter_pio_ = pio1;
     counter_sm_ = pio_claim_unused_sm(counter_pio_, true);
     counter_offset_ = pio_add_program(counter_pio_, &edge_counter_program);
     pio_sm_config counter = edge_counter_program_get_default_config(counter_offset_);
-    sm_config_set_in_pins(&counter, config::kStepPin);
+    sm_config_set_in_pins(&counter, axis_.step);
     pio_sm_init(counter_pio_, counter_sm_, counter_offset_, &counter);
     pio_sm_exec(counter_pio_, counter_sm_, pio_encode_mov_not(pio_x, pio_null));
     pio_sm_set_enabled(counter_pio_, counter_sm_, true);
@@ -157,11 +173,8 @@ void PioBatchStepper::load_a4988() {
 void PioBatchStepper::unload_a4988() {
     pio_sm_set_enabled(pio_, sm_, false);
     // STEP and DIR become plain low outputs. EN stays high: an A4988 turns on if it floats.
-    for (uint pin : {config::kStepPin, config::kDirPin}) {
-        gpio_put(pin, false);
-        gpio_set_dir(pin, GPIO_OUT);
-        gpio_set_function(pin, GPIO_FUNC_SIO);
-    }
+    drive_pin(axis_.step, false);
+    drive_pin(axis_.dir, false);
     pio_remove_program(pio_, &step_batch_program, offset_);
     pio_remove_program(pio_, &step_before_program, before_offset_);
     pio_remove_program(pio_, &step_joined_program, joined_offset_);
@@ -172,15 +185,16 @@ void PioBatchStepper::unload_a4988() {
 }
 
 void PioBatchStepper::load_uln() {
+    set_coils(false);
     uln_offset_ = pio_add_program(pio_, &uln_step_program);
     pio_sm_config c = uln_step_program_get_default_config(uln_offset_);
-    sm_config_set_out_pins(&c, config::kCoilPin, config::kCoilPins);
+    sm_config_set_out_pins(&c, axis_.coil, config::kCoilPins);
     sm_config_set_in_shift(&c, true, false, 32);   // right: `in isr, 4` rotates ISR
     sm_config_set_out_shift(&c, true, false, 32);  // the direction bit comes out first
     sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_TX);
     sm_config_set_clkdiv_int_frac(&c, 1, 0);
     pio_sm_init(pio_, sm_, uln_offset_ + uln_step_offset_top, &c);
-    pio_sm_set_consecutive_pindirs(pio_, sm_, config::kCoilPin, config::kCoilPins, true);
+    pio_sm_set_consecutive_pindirs(pio_, sm_, axis_.coil, config::kCoilPins, true);
 
     counter_pio_ = pio_;  // IRQ flags only reach state machines on the same PIO
     counter_sm_ = pio_claim_unused_sm(counter_pio_, true);
@@ -206,14 +220,9 @@ void PioBatchStepper::unload_uln() {
 // IN1-IN4 follow uln_step only while the driver is on. Off, or in dry run, they are
 // held low, and uln_step's steps just turn the pattern in ISR.
 void PioBatchStepper::set_coils(bool on) {
-    for (uint pin = config::kCoilPin; pin < config::kCoilPin + config::kCoilPins; ++pin) {
-        if (on) {
-            pio_gpio_init(pio_, pin);
-        } else {
-            gpio_put(pin, false);
-            gpio_set_dir(pin, GPIO_OUT);
-            gpio_set_function(pin, GPIO_FUNC_SIO);
-        }
+    for (int pin = axis_.coil; pin < axis_.coil + static_cast<int>(config::kCoilPins); ++pin) {
+        if (on) pio_gpio_init(pio_, pin);
+        else drive_pin(pin, false);
     }
 }
 
@@ -262,8 +271,8 @@ void PioBatchStepper::reset_generator() {
         pio_sm_set_enabled(pio_, sm_, true);
         return;
     }
-    pio_sm_set_pins_with_mask(pio_, sm_, 0, 1u << config::kStepPin);
-    pio_sm_set_consecutive_pindirs(pio_, sm_, config::kStepPin, 1, true);
+    pio_sm_set_pins_with_mask(pio_, sm_, 0, 1u << axis_.step);
+    pio_sm_set_consecutive_pindirs(pio_, sm_, axis_.step, 1, true);
 
     uint offset = offset_;
     pio_sm_config c;
@@ -275,11 +284,11 @@ void PioBatchStepper::reset_generator() {
         case PulseProgram::Joined: {
             offset = joined_offset_;
             c = step_joined_program_get_default_config(offset);
-            sm_config_set_out_pins(&c, config::kDirPin, 1);
+            sm_config_set_out_pins(&c, axis_.dir, 1);
             // Keep DIR as it is now, until the first packet sets it.
-            const uint32_t dir = 1u << config::kDirPin;
-            pio_sm_set_pins_with_mask(pio_, sm_, gpio_get(config::kDirPin) ? dir : 0, dir);
-            pio_sm_set_consecutive_pindirs(pio_, sm_, config::kDirPin, 1, true);
+            const uint32_t dir = 1u << axis_.dir;
+            pio_sm_set_pins_with_mask(pio_, sm_, gpio_get(axis_.dir) ? dir : 0, dir);
+            pio_sm_set_consecutive_pindirs(pio_, sm_, axis_.dir, 1, true);
             break;
         }
         case PulseProgram::Fast:
@@ -289,7 +298,7 @@ void PioBatchStepper::reset_generator() {
         default:
             c = step_batch_program_get_default_config(offset);
     }
-    sm_config_set_sideset_pins(&c, config::kStepPin);
+    sm_config_set_sideset_pins(&c, axis_.step);
     sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_TX);
     sm_config_set_clkdiv_int_frac(&c, 1, 0);
     pio_sm_init(pio_, sm_, offset, &c);
@@ -324,8 +333,8 @@ void PioBatchStepper::configure_pulses(const BenchPulse& bench, PulseProgram pro
     }
     overhead_ = program == PulseProgram::Joined ? kJoinedOverhead : kPacketOverhead;
     fixed_cycles_ = bench.fast ? kFastPeriodOverhead : high_delay + kPeriodOverhead;
-    gpio_set_slew_rate(config::kStepPin, bench.fast_pad ? GPIO_SLEW_RATE_FAST : GPIO_SLEW_RATE_SLOW);
-    gpio_set_drive_strength(config::kStepPin, bench.fast_pad ? GPIO_DRIVE_STRENGTH_12MA
+    gpio_set_slew_rate(axis_.step, bench.fast_pad ? GPIO_SLEW_RATE_FAST : GPIO_SLEW_RATE_SLOW);
+    gpio_set_drive_strength(axis_.step, bench.fast_pad ? GPIO_DRIVE_STRENGTH_12MA
                                                              : GPIO_DRIVE_STRENGTH_4MA);
 }
 
@@ -339,7 +348,7 @@ const char* PioBatchStepper::enable() {
         set_coils(true);
         enabled_ = true;
     } else if (!enabled_) {
-        gpio_put(config::kEnablePin, false);
+        set_enable(true);
         sleep_us(config::kEnableDelayUs);
         enabled_ = true;
     }
@@ -352,7 +361,7 @@ const char* PioBatchStepper::disable() {
     if (uln()) {
         set_coils(false);  // the gearbox holds the shaft, so the position stays certain
     } else {
-        gpio_put(config::kEnablePin, true);
+        set_enable(false);
         if (enabled_) position_certain_ = false;  // the shaft can now turn freely
     }
     enabled_ = false;
@@ -399,7 +408,7 @@ const char* PioBatchStepper::move(int32_t steps, const MotionParams& params, uin
     // PIO is idle here, so no queued step can see the new direction.
     direction_ = steps > 0 ? 1 : -1;
     if (!uln()) {  // ULN2003 packets carry the direction
-        gpio_put(config::kDirPin, steps > 0);
+        gpio_put(axis_.dir, steps > 0);
         busy_wait_us_32(config::kDirSetupUs);
     }
 
@@ -444,7 +453,7 @@ const char* PioBatchStepper::begin_joined(double accel, double limit_us, uint32_
     two_cores_ = two_cores;
     route_dma_irq(two_cores);
     configure_pulses({}, PulseProgram::Joined);
-    if (!uln()) gpio_set_function(config::kDirPin, GPIO_FUNC_PIO0);  // see release_dir()
+    if (!uln()) gpio_set_function(axis_.dir, GPIO_FUNC_PIO0);  // see release_dir()
     profile_ = {};
     head_ = tail_ = dma_packets_ = 0;
     queued_cycles_ = committed_cycles_ = 0;
@@ -496,8 +505,8 @@ bool PioBatchStepper::joined_active() {
 // Single moves set DIR from the CPU, so take it back from PIO as soon as joined moves
 // end, at the same level. Doing it later could undo the direction of the next move.
 void PioBatchStepper::release_dir() {
-    gpio_put(config::kDirPin, gpio_get(config::kDirPin));
-    gpio_set_function(config::kDirPin, GPIO_FUNC_SIO);
+    gpio_put(axis_.dir, gpio_get(axis_.dir));
+    gpio_set_function(axis_.dir, GPIO_FUNC_SIO);
 }
 
 void PioBatchStepper::stop(MoveResult reason) {
@@ -879,8 +888,8 @@ StepperStatus PioBatchStepper::status() {
             head_ - tail_, planned_packets_,
             joined_ ? path_.late_steps() : planner_.late_steps(),
             joined, joined ? path_.free_moves() : 0, segments_,
-            gpio_get(config::kDirPin), two_cores_ ? 2u : 1u, result_,
-            (gpio_get_all() >> config::kCoilPin) & ((1u << config::kCoilPins) - 1)};
+            axis_.dir >= 0 && gpio_get(axis_.dir), two_cores_ ? 2u : 1u, result_,
+            uln() ? (gpio_get_all() >> axis_.coil) & ((1u << config::kCoilPins) - 1) : 0u};
 }
 
 const char* PioBatchStepper::spin(uint32_t iterations, bool timer_off, SpinResult& out) {
