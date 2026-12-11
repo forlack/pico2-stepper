@@ -25,7 +25,7 @@ the edges on the real STEP pin. All distances are **microsteps**.
 - On a bare A4988 module, connect RESET to SLEEP.
 - Never plug in or unplug the motor while the driver is powered.
 
-These are the default pins, which the Pico uses after a reset. A config file can move
+These are the default pins, which a Pico with no saved config uses. A config file can move
 them (see "Machine config files" below). Pulse timing is in `src/config.hpp`.
 
 ### 28BYJ-48 on a ULN2003 board instead
@@ -72,10 +72,19 @@ a Pico yet**; only the PC tests and a simulated Pico have checked them.
 ## Machine config files
 
 Like Klipper's `printer.cfg`, a config file says which driver each axis uses and which
-pins it's on. The dashboard keeps it on the PC and sends it to the Pico when it connects,
-and again when you choose another file or click **Reload** after editing one (driver off).
-The examples are in `config/`; copy one to make your own. `python3 dashboard.py --config
-FILE` opens one from anywhere.
+pins it's on. **The Pico keeps its config in flash** and uses it from the moment it starts,
+so a reset never brings it up on the wrong pins.
+
+- The dashboard reads the Pico's config when it connects. **Edit config…** opens it in a
+  small editor: start from an example in `config/` or a file, then **Check**, **Save to
+  Pico** (saved, and in use at once, no reset needed), **Use without saving** (until the
+  next reset) or **Revert**. Saving needs the motor stopped and the driver off.
+- A Pico with nothing saved, or older firmware, gets the dashboard's last config with
+  `axes` on connect, as before.
+- `python3 dashboard.py --config FILE` uses a file instead of the Pico's saved config,
+  without saving it.
+- Flashing new firmware keeps the saved config: it's in the last 4 KB sector of flash,
+  which the firmware never uses. `cfg clear` erases it.
 
     [stepper_x]
     driver: uln2003
@@ -103,6 +112,11 @@ FILE` opens one from anywhere.
   positions, so commands and replies keep the machine's directions.
 - Pins a new config doesn't use stay as they were: EN off, and STEP, DIR and coils low.
 - mm per turn and speeds are still set in the dashboard, not in the file.
+- On the Pico a config can be up to 3,800 bytes, with lines of up to 240 characters.
+  Check reports anything longer.
+- The Pico stores the text exactly, comments included, along with the `axes` words the
+  dashboard made from it (`src/saved_config.*`). It checks the words again when it starts,
+  and a damaged record (CRC-32) is ignored.
 
 ## Microstep switches
 
@@ -226,7 +240,7 @@ gives `position` (X) and `position_y`. `axes` with only an X driver goes back to
 
 ### Dashboard
 
-    python3 dashboard.py               # --scale 1.5 makes it bigger, --config FILE
+    python3 dashboard.py               # --scale 1.5 makes it bigger, --config FILE skips the Pico's config
     python3 tests/dashboard_test.py    # uses a simulated Pico, with the window hidden
     python3 tests/config_test.py       # config files
 
@@ -285,6 +299,9 @@ the config file has a Y stepper (X/Y mode).
 | `bench PERIOD STEPS` | Speed test, one step every PERIOD clock cycles. Needs `dry on` |
 | `join begin` / `j ...` / `join end` | Joined moves (see above) |
 | `axes x DRIVER ... [y DRIVER ...]` | Drivers and pins, as the config file gives them. Driver off. `axes` alone shows them |
+| `cfg` | The saved config: `{"type":"cfg","saved":true,"axes":"...","text":"..."}`, or `"saved":false` |
+| `cfg begin` / `cfg + LINE` / `cfg save AXES WORDS` | Save a config: its lines, then the `axes` words, which it also applies. Driver off |
+| `cfg clear` | Forget the saved config. The default pins return at the next reset |
 | `driver a4988` / `driver uln2003 half\|full` | One motor on the default pins (shortcuts for `axes`) |
 | `xy on half\|full` / `xy off` | X/Y on the default pins (X: ULN2003, Y: A4988), or the A4988 alone |
 | `stop` | Ramp down to a stop, once the queued packets have run |

@@ -9,6 +9,7 @@
 #include "hardware/irq.h"
 #include "hardware/structs/m33.h"
 #include "hardware/sync.h"
+#include "pico/flash.h"
 #include "pico/multicore.h"
 #include "pico/stdlib.h"
 #include "stepper.pio.h"
@@ -242,6 +243,7 @@ void PioBatchStepper::sync_coil_phase() {
 
 // Interrupts run on the core that sets them up. Core 1 does nothing else.
 void PioBatchStepper::core1_main() {
+    flash_safe_execute_core_init();  // so saving the config can pause this core
     start_cycle_counter();
     irq_set_exclusive_handler(DMA_IRQ_1, dma_irq);
     irq_set_enabled(DMA_IRQ_1, true);

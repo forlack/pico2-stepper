@@ -18,7 +18,7 @@ import machine
 
 
 class FakePico:
-    def __init__(self, leftover=b""):
+    def __init__(self, leftover=b"", saved=None):
         self.master, slave = pty.openpty()
         tty.setraw(slave)
         self.slave, self.port = slave, os.ttyname(slave)
@@ -35,6 +35,11 @@ class FakePico:
         self.waiting, self.moved, self.per_status = [], [], 40
         self.fail_moves_after = self.begin_accel = self.saved_position = None
         self.refused = 0
+        # The config saved in flash, and what `cfg begin` and `cfg + LINE` have sent since.
+        self.saved, self.upload, self.can_save = None, None, True
+        if saved:  # like the Pico, it starts with the saved wiring
+            self.saved = saved
+            self.use_axes(machine.parse(saved).words().split())
         threading.Thread(target=self.run, daemon=True).start()
 
     def out(self, **message):
@@ -113,10 +118,45 @@ class FakePico:
     def xy(self):
         return self.params.get("axes") == "xy"
 
+    def use_axes(self, args):
+        xy = "y" in args
+        self.params.update(machine=" ".join(args), axes="xy" if xy else "one",
+                           driver="none" if xy else args[1])
+        if args[1] == "uln2003":
+            self.params["coils"] = args[3]
+
+    def handle_cfg(self, line):
+        cmd, *args = line.split()
+        if not self.can_save:  # older firmware
+            return self.out(type="error", message="unknown command: try help")
+        if line.startswith("cfg +"):
+            if self.upload is None:
+                return self.out(type="error", message="send cfg begin first")
+            self.upload.append(line[6:])
+        elif not args:
+            if self.saved is None:
+                return self.out(type="cfg", saved=False)
+            return self.out(type="cfg", saved=True, axes=self.params["machine"], text=self.saved)
+        elif args[0] == "begin":
+            self.upload = []
+        elif args[0] == "save":
+            if self.upload is None:
+                return self.out(type="error", message="send cfg begin and the lines first")
+            if self.enabled or self.moving:
+                return self.out(type="error", message="disable the driver first")
+            self.use_axes(args[1:])
+            self.saved = "".join(line + "\n" for line in self.upload)
+            self.upload = None
+            return self.out(type="params", **self.params)
+        self.out(type="ok")
+
     def handle(self, line):
-        if len(line) >= 256 or (len(line) >= 96 and not self.xy):
+        # Older firmware took 96 characters for one motor, and config lines are new.
+        if len(line) >= 256 or (len(line) >= 96 and not self.xy and not line.startswith("cfg")):
             return self.out(type="error", message="line too long")
         self.commands.append(line)
+        if line.split()[0] == "cfg":
+            return self.handle_cfg(line)
         cmd, *args = line.split()
         if cmd == "status":
             self.state("status")
@@ -140,11 +180,7 @@ class FakePico:
         if cmd == "axes" and args:  # like the Pico: the words come back in params
             if self.enabled or self.moving:
                 return self.out(type="error", message="disable the driver first")
-            xy = "y" in args
-            self.params.update(machine=" ".join(args), axes="xy" if xy else "one",
-                               driver="none" if xy else args[1])
-            if args[1] == "uln2003":
-                self.params["coils"] = args[3]
+            self.use_axes(args)
         if cmd == "zero":
             self.position_y = 0
         if cmd in ("set", "params", "axes"):
@@ -431,7 +467,7 @@ def test_xy():
     app.change_machine(path)
     pump(root, lambda: fake.xy and fake.params["machine"] == "x uln2003 6 half y a4988 3 4 !2")
     assert app.xy and app.y_steps_per_turn == 8192 and app.steps_per_turn == 4096
-    assert app.x_label.cget("text") == "X" and app.machine_choice.get() == "xy.cfg"
+    assert app.x_label.cget("text") == "X" and app.machine_name.cget("text") == "xy.cfg, not saved"
     assert app.y_summary.cget("text") == "A4988: STEP 3, DIR 4, EN !2 · 1/4 · 8,192/turn"
     # A bad file changes nothing.
     bad = write_config("bad.cfg", XY_CONFIG.replace("step_pin: gpio3", "step_pin: gpio7"))
@@ -442,7 +478,7 @@ def test_xy():
     # A Y jog is a joined move of Y alone, in Y's own microsteps.
     app.enable_button.invoke()
     pump(root, lambda: app.status["enabled"] and app.forward.instate(["!disabled"]))
-    assert app.machine_box.instate(["disabled"]) and app.reload_button.instate(["disabled"])
+    assert not app.can_change_machine() and not app.change_machine(path)
     app.move_axis.set("Y")
     app.unit.set("turns")
     app.distance.set("1")
@@ -476,13 +512,100 @@ def test_xy():
     app.change_machine(machine.CONFIG_DIR / "xy-two-uln2003.cfg")
     pump(root, lambda: fake.params["machine"] == "x uln2003 6 half y uln2003 10 half")
     assert app.y_steps_per_turn == 4096
-    # Editing the file and clicking Reload sends it again.
+    # Editing the file and using it again sends it again.
     path.write_text(XY_CONFIG.replace("gpio6, gpio7, gpio8, gpio9", "gpio13, gpio12, gpio11, gpio10"))
     app.change_machine(path)
     pump(root, lambda: fake.params["machine"] == "x uln2003 10 half rev y a4988 3 4 !2")
     app.change_machine(machine.CONFIG_DIR / "byj-uln2003.cfg")
     pump(root, lambda: not fake.xy and fake.params["driver"] == "uln2003")
     assert not app.xy and app.x_label.cget("text") == "Motor"
+    close(root, app)
+    dashboard.CONFIG.unlink()
+
+
+def test_saved_config():
+    """The Pico keeps the config: the dashboard reads it on connect, and the editor saves it."""
+    log = lambda: app.log_box.get("1.0", "end")
+    xy_text = (machine.CONFIG_DIR / "xy-byj.cfg").read_text().replace(
+        "# X/Y:", "# X/Y \"quoted\"\tµ:")  # a tab, quotes and UTF-8 come back as they were
+    fake = FakePico()
+    root, app = open_app(fake)
+    pump(root, lambda: app.pico_config == "")
+    assert "Nothing is saved on this Pico yet. Using a4988.cfg" in log()
+    assert app.machine_name.cget("text") == "a4988.cfg, not saved"
+
+    # The editor starts with the config in use, and checks before it saves.
+    app.open_editor()
+    editor = app.editor
+    assert editor.get_text() == (machine.CONFIG_DIR / "a4988.cfg").read_text()
+    editor.set_text(xy_text.replace("step_pin: gpio3", "step_pin: gpio7"))
+    editor.save()
+    assert "gpio7 is used twice" in editor.result.cget("text") and not fake.sent("cfg begin")
+    editor.set_text(xy_text + "# " + "x" * 240 + "\n")
+    assert editor.check() is None and "too long for the Pico" in editor.result.cget("text")
+    editor.set_text(xy_text)
+    editor.save()
+    pump(root, lambda: fake.saved and app.machine_source == "pico" and not editor.saving)
+    assert fake.saved == xy_text and fake.xy and not fake.sent("axes")
+    assert fake.params["machine"] == "x uln2003 6 half y a4988 3 4 !2"
+    assert app.xy and app.steps_per_turn == 4096 and app.y_steps_per_turn == 16384
+    assert app.machine_name.cget("text") == "Saved on the Pico"
+    assert "Saved on the Pico, and in use." in editor.result.cget("text")
+
+    # Only with the driver off.
+    app.enable_button.invoke()
+    pump(root, lambda: app.status["enabled"])
+    assert editor.save_button.instate(["disabled"]) and "driver off" in editor.hint.cget("text")
+    app.send("disable")
+    pump(root, lambda: not app.status["enabled"] and editor.save_button.instate(["!disabled"]))
+
+    # Use without saving, then Revert goes back to the saved text.
+    editor.load_file(machine.CONFIG_DIR / "byj-uln2003.cfg")
+    editor.use()
+    pump(root, lambda: fake.params["driver"] == "uln2003")
+    assert app.machine_source == "edited" and app.machine_name.cget("text") == "Edited, not saved"
+    assert fake.saved == xy_text
+    editor.revert()
+    assert editor.get_text() == xy_text
+    editor.close()
+    assert app.editor is None
+    close(root, app)
+
+    # A Pico with a saved config: the dashboard uses it, and sends nothing.
+    fake = FakePico(saved=xy_text)
+    root, app = open_app(fake)
+    pump(root, lambda: app.machine_source == "pico")
+    assert app.xy and app.machine_name.cget("text") == "Saved on the Pico" and not fake.sent("axes")
+    close(root, app)
+    # Without a connection it shows what it last read from the Pico.
+    assert app._load_machine(None)[3] == "pico" and app.machine_label() == "From the Pico (last read)"
+
+    # A Pico without one gets the last config read from another, but it isn't saved there.
+    fake = FakePico()
+    root, app = open_app(fake)
+    pump(root, lambda: fake.sent("axes"))
+    assert fake.sent("axes") == ["axes x uln2003 6 half y a4988 3 4 !2"]
+    assert app.machine_source == "edited" and fake.saved is None
+    close(root, app)
+
+    # --config uses the file instead.
+    fake = FakePico(saved=xy_text)
+    root = new_root()
+    app = dashboard.App(root, fake.port, str(machine.CONFIG_DIR / "a4988.cfg"))
+    pump(root, lambda: fake.sent("axes"))
+    assert fake.sent("axes") == ["axes x a4988 3 4 !2"] and "(--config)" in log()
+    assert app.machine_source == "file" and fake.saved == xy_text
+    close(root, app)
+
+    # Older firmware can't save one: the dashboard sends its own config, as before.
+    fake = FakePico()
+    fake.can_save = False
+    root, app = open_app(fake)
+    pump(root, lambda: app.pico_config is False)
+    assert "can't keep a config" in log() and app.machine_source == "file"  # --config's, above
+    assert not fake.sent("axes")  # the Pico already has the A4988
+    app.open_editor()
+    assert app.editor.save_button.instate(["disabled"]) and "flash the new firmware" in app.editor.hint.cget("text")
     close(root, app)
     dashboard.CONFIG.unlink()
 
@@ -495,6 +618,7 @@ def main():
 
     test_gcode()
     test_xy()
+    test_saved_config()
     warnings.clear()  # it tests losing the connection
 
     # Batch counts from the C++ planner for the original 25,600-step move.
@@ -626,8 +750,6 @@ def main():
     app.vars["speed"].set("60")
     app.unit.set("microsteps")
     app.distance.set("400")
-    app.machine_choice.set("fine.cfg")
-    app.machine_box.configure(values=list(app._machine_files()) + ["fine.cfg"])
     app.change_machine(fine)
     pump(root, lambda: fake.params["start"] == 320)
     assert fake.params["speed"] == 3200 and fake.params["accel"] == 6400
@@ -644,9 +766,9 @@ def main():
         assert "2,812.5 at 1/16 microstepping" in str(error), error
     app.vars["speed"].set("60")
     app.enable()
-    pump(root, lambda: app.status["enabled"] and app.machine_box.instate(["disabled"]))
-    app.change_machine(machine.CONFIG_DIR / "a4988.cfg")
-    assert app.steps_per_turn == 3200 and app.machine_choice.get() == "fine.cfg"
+    pump(root, lambda: app.status["enabled"] and not app.can_change_machine())
+    assert not app.change_machine(machine.CONFIG_DIR / "a4988.cfg")
+    assert app.steps_per_turn == 3200 and app.machine_path.name == "fine.cfg"
     app.unit.set("turns")
     app.distance.set("1")
     app.start_move(1)
@@ -675,7 +797,7 @@ def main():
     pump(root, lambda: fake.params["driver"] == "uln2003")
     assert fake.params["coils"] == "half" and app.steps_per_turn == 4096
     app.enable()
-    pump(root, lambda: app.status["enabled"] and app.machine_box.instate(["disabled"]))
+    pump(root, lambda: app.status["enabled"] and not app.can_change_machine())
     app.unit.set("turns")
     app.distance.set("1")
     app.start_move(1)

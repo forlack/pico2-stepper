@@ -18,7 +18,8 @@ from serial.tools import list_ports
 import gcode
 import machine
 
-# Drivers, pins and microstepping come from a machine config file (machine.py, config/).
+# Drivers, pins and microstepping come from a machine config (machine.py, config/). The
+# Pico keeps one in flash (`cfg`): the dashboard reads it on connect, and its editor saves it.
 # Settings saved before config files: which example matches them.
 OLD_DRIVERS = {"a4988": "a4988.cfg", "uln2003": "byj-uln2003.cfg",
                "byj_a4988": "byj-bipolar-a4988.cfg"}
@@ -114,6 +115,25 @@ def format_bytes(count):
     return f"{count:,.1f} GB"
 
 
+# The Pico keeps the config's text: one `cfg + LINE` command per line (firmware saved_config.hpp).
+PICO_CONFIG_LINE = 240
+PICO_CONFIG_TEXT = 3800
+
+
+def config_lines(text):
+    """The lines to send to the Pico, or a ConfigError if it can't keep them."""
+    lines = [line.rstrip("\r") for line in text.rstrip("\r\n").split("\n")] if text.strip() else []
+    for number, line in enumerate(lines, 1):
+        if len(line.encode()) > PICO_CONFIG_LINE:
+            raise machine.ConfigError(f"Line {number} is too long for the Pico: keep lines to "
+                                      f"{PICO_CONFIG_LINE} characters.")
+    size = sum(len(line.encode()) + 1 for line in lines)
+    if size > PICO_CONFIG_TEXT:
+        raise machine.ConfigError(f"The config is {size:,} bytes, but the Pico keeps up to "
+                                  f"{PICO_CONFIG_TEXT:,}. Shorten the comments.")
+    return lines
+
+
 class Link:
     """Serial connection. A thread reads lines; everything else is UI-thread only."""
 
@@ -195,6 +215,148 @@ class GcodeRun:
         return (line, count) if count else None
 
 
+class ConfigEditor:
+    """A window to edit the machine config, check it and save it on the Pico."""
+
+    def __init__(self, app):
+        self.app = app
+        self.saving = False
+        window = self.window = tk.Toplevel(app.root)
+        window.title("Machine config")
+        window.protocol("WM_DELETE_WINDOW", self.close)
+        window.columnconfigure(0, weight=1)
+        window.rowconfigure(0, weight=1)
+        frame = ttk.Frame(window, padding=10)
+        frame.grid(sticky="nsew")
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(1, weight=1)
+
+        top = ttk.Frame(frame)
+        top.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+        top.columnconfigure(4, weight=1)
+        ttk.Label(top, text="Start from").grid(row=0, column=0)
+        self.example = tk.StringVar()
+        examples = ttk.Combobox(top, textvariable=self.example, state="readonly", width=22,
+                                values=[p.name for p in machine.examples()])
+        examples.grid(row=0, column=1, padx=8)
+        examples.bind("<<ComboboxSelected>>",
+                      lambda _event: self.load_file(machine.CONFIG_DIR / self.example.get()))
+        ttk.Button(top, text="Open file…", command=self.open_file).grid(row=0, column=2)
+        ttk.Button(top, text="Save as file…", command=self.save_file).grid(row=0, column=3, padx=8)
+
+        self.text = tk.Text(frame, width=78, height=22, undo=True, wrap="none", font="TkFixedFont")
+        self.text.grid(row=1, column=0, sticky="nsew")
+        scroll = ttk.Scrollbar(frame, command=self.text.yview)
+        scroll.grid(row=1, column=1, sticky="ns")
+        self.text.configure(yscrollcommand=scroll.set)
+        self.result = ttk.Label(frame, wraplength=600, justify="left")
+        self.result.grid(row=2, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        self.hint = ttk.Label(frame, wraplength=600, justify="left", foreground="#555555")
+        self.hint.grid(row=3, column=0, columnspan=2, sticky="w")
+
+        buttons = ttk.Frame(frame)
+        buttons.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        self.check_button = ttk.Button(buttons, text="Check", command=self.check)
+        self.save_button = ttk.Button(buttons, text="Save to Pico", command=self.save)
+        self.try_button = ttk.Button(buttons, text="Use without saving", command=self.use)
+        self.revert_button = ttk.Button(buttons, text="Revert", command=self.revert)
+        self.close_button = ttk.Button(buttons, text="Close", command=self.close)
+        for column, widget in enumerate((self.check_button, self.save_button, self.try_button,
+                                         self.revert_button)):
+            widget.grid(row=0, column=column, padx=(0, 6))
+        buttons.columnconfigure(4, weight=1)
+        self.close_button.grid(row=0, column=5)
+        self.set_text(app.machine_text)
+        self.refresh()
+
+    def get_text(self):
+        return self.text.get("1.0", "end-1c")
+
+    def set_text(self, text):
+        self.text.delete("1.0", "end")  # Ctrl+Z brings back what was there
+        self.text.insert("1.0", text)
+        self.text.edit_separator()
+        self.result.configure(text="")
+
+    def load_file(self, path):
+        try:
+            self.set_text(Path(path).read_text())
+        except OSError as error:
+            self.result.configure(text=f"Can't open {path}: {error.strerror or error}")
+
+    def open_file(self):
+        path = filedialog.askopenfilename(parent=self.window, initialdir=machine.CONFIG_DIR,
+                                          filetypes=[("Config files", "*.cfg"), ("All files", "*")])
+        if path:
+            self.load_file(path)
+
+    def save_file(self):
+        path = filedialog.asksaveasfilename(parent=self.window, defaultextension=".cfg",
+                                            filetypes=[("Config files", "*.cfg")])
+        if path:
+            try:
+                Path(path).write_text(self.get_text())
+            except OSError as error:
+                self.result.configure(text=f"Can't save {path}: {error.strerror or error}")
+
+    def check(self):
+        """The machine, or None after showing what's wrong."""
+        text = self.get_text()
+        try:
+            config_lines(text)
+            new = machine.parse(text, "config")
+        except machine.ConfigError as error:
+            self.result.configure(text=str(error), foreground="#b3261e")
+            return None
+        axes = f"X: {new.x.describe()}." + (f"\nY: {new.y.describe()}." if new.y else "")
+        self.result.configure(text=f"OK. {axes}", foreground="")
+        return new
+
+    def save(self):
+        if self.check() and self.app.save_to_pico(self.get_text(), self._saved):
+            self.saving = True
+            self.result.configure(text="Saving…", foreground="")
+            self.refresh()
+
+    def _saved(self, reply):
+        self.saving = False
+        if reply.get("type") == "params":
+            self.result.configure(text="Saved on the Pico, and in use.", foreground="")
+        else:
+            self.result.configure(text=f"Not saved: {reply.get('message')}", foreground="#b3261e")
+        self.refresh()
+
+    def use(self):
+        if self.check() and self.app.try_config(self.get_text()):
+            self.result.configure(text="In use, but not saved: a reset goes back to the Pico's "
+                                       "saved config.", foreground="")
+
+    def revert(self):
+        """Back to the Pico's saved config, or to the one in use if there isn't one."""
+        saved = self.app.pico_config
+        self.set_text(saved if saved else self.app.machine_text)
+
+    def refresh(self):
+        app = self.app
+        ready = app.can_change_machine() and not self.saving
+        self.save_button.state(["!disabled" if ready and app.pico_config is not False else "disabled"])
+        self.try_button.state(["!disabled" if ready else "disabled"])
+        if not app.link or not app.status:
+            hint = "Not connected: you can edit and check, then save once connected."
+        elif app.pico_config is False:
+            hint = "This firmware can't keep a config: flash the new firmware to save one."
+        elif not ready:
+            hint = "Stop the motor and turn the driver off to change the config."
+        else:
+            hint = ("Save to Pico keeps it on the board, also after a reset. Use without saving "
+                    "tries it until the next reset.")
+        self.hint.configure(text=hint)
+
+    def close(self):
+        self.app.editor = None
+        self.window.destroy()
+
+
 class App:
     def __init__(self, root, port=None, config_path=None):
         self.root = root
@@ -208,7 +370,11 @@ class App:
         self.last_poll = 0.0
         self.vars = {name: tk.StringVar() for name, *_ in SETTINGS}
         self.early_log = []  # messages from before the log exists
-        self.machine_path, self.machine = self._load_machine(config_path)
+        self.config_arg = config_path  # --config: use this file, not the Pico's config
+        self.pico_config = None  # the Pico's saved text, "" if none, False if it can't save one
+        self.editor = None       # a ConfigEditor while its window is open
+        self.machine_path, self.machine, self.machine_text, self.machine_source = \
+            self._load_machine(config_path)
         saved = self._load_config().get("gcode")
         saved = saved if isinstance(saved, dict) else {}
         try:  # older settings were in mm/s and mm/s²
@@ -225,7 +391,6 @@ class App:
         self.cores = tk.StringVar(value="2" if saved.get("cores") == 2 else "1")
         self.x_only = tk.BooleanVar(value=False)
         self.test_run = tk.BooleanVar(value=False)
-        self.machine_choice = tk.StringVar(value=self.machine_path.name)
         self.move_axis = tk.StringVar(value="X")
         self._build()
         for text in self.early_log:
@@ -275,8 +440,16 @@ class App:
         return config if isinstance(config, dict) else {}
 
     def _load_machine(self, path):
-        """The given config file, else the saved one, else an example. Never fails."""
+        """(path, machine, text, source). Source is "file", "pico" (saved on the Pico, as last
+        read from it) or "edited" (sent but not saved). The given file, else the last config
+        used, else an example. Never fails."""
         saved = self._load_config()
+        text = saved.get("machine_text")
+        if not path and saved.get("machine_source") in ("pico", "edited") and isinstance(text, str):
+            try:
+                return None, machine.parse(text, "the last config"), text, saved["machine_source"]
+            except machine.ConfigError as error:
+                self.early_log.append(str(error))
         candidates = [Path(path)] if path else []
         if isinstance(saved.get("machine"), str):
             candidates.append(Path(saved["machine"]))
@@ -288,23 +461,37 @@ class App:
         candidates.append(machine.CONFIG_DIR / "a4988.cfg")
         for candidate in candidates:
             try:
-                return candidate, machine.load(candidate)
-            except machine.ConfigError as error:
+                return candidate, machine.load(candidate), candidate.read_text(), "file"
+            except (machine.ConfigError, OSError) as error:
                 self.early_log.append(str(error))
         fallback = machine.Stepper("x", "a4988", 200, 4, step=machine.Pin(3), dir=machine.Pin(4),
                                    enable=machine.Pin(2, True))
-        return Path("built-in.cfg"), machine.Machine("built-in", fallback)
+        return Path("built-in.cfg"), machine.Machine("built-in", fallback), "", "file"
 
-    def _machine_files(self):
-        files = {p.name: p for p in machine.examples()}
-        files.setdefault(self.machine_path.name, self.machine_path)
-        return files
+    def machine_label(self):
+        if self.machine_source == "file":
+            return f"{self.machine_path.name}, not saved"
+        if self.machine_source == "edited":
+            return "Edited, not saved"
+        if self.link and self.pico_config == self.machine_text:
+            return "Saved on the Pico"
+        return "From the Pico (last read)"
+
+    def can_change_machine(self):
+        """Wiring and switches should only change while stopped with the driver off."""
+        s = self.status
+        return bool(self.link and self.link.synced and s and not self.shutdown and not s["moving"]
+                    and not s["enabled"] and self.move_token is None and self.gcode_run is None)
 
     def _save_config(self):
         config = self._load_config()
         for old in ("driver", "coil_steps", "microsteps", "y_driver"):
             config.pop(old, None)
-        config["machine"] = str(self.machine_path)
+        if self.machine_source == "file":
+            config["machine"] = str(self.machine_path)
+        else:
+            config.pop("machine", None)
+        config["machine_source"], config["machine_text"] = self.machine_source, self.machine_text
         try:
             limits = self.read_limits()
             config["gcode"] = {**{name: limits[name] for name, *_ in GCODE_SETTINGS},
@@ -317,29 +504,66 @@ class App:
         except OSError as error:
             self.log(f"Could not save the settings: {error}")
 
-    def change_machine(self, path=None):
-        """Loads a config file, or the same one again after an edit, and tells the Pico."""
-        path = Path(path) if path else self._machine_files().get(self.machine_choice.get(),
-                                                                 self.machine_path)
-        if not self.machine_box.instate(["!disabled"]):
-            self.machine_choice.set(self.machine_path.name)
-            return
+    def change_machine(self, path):
+        """Uses a config file without saving it on the Pico. True if it did."""
+        if not self.can_change_machine():
+            self.log("Stop the motor and turn the driver off before changing the machine.")
+            return False
+        path = Path(path)
         try:
-            new = machine.load(path)
-        except machine.ConfigError as error:
-            self.machine_choice.set(self.machine_path.name)
+            new, text = machine.load(path), path.read_text()
+        except (machine.ConfigError, OSError) as error:
             self.log(str(error))
-            return
+            return False
+        self._set_machine(new, text, "file", path)
+        return True
+
+    def try_config(self, text):
+        """Uses an edited config without saving it on the Pico. True if it did."""
+        if not self.can_change_machine():
+            return False
+        self._set_machine(machine.parse(text, "config"), text, "edited")
+        return True
+
+    def save_to_pico(self, text, done=None):
+        """Saves a checked config on the Pico, which also starts using it. done(reply)."""
+        new = machine.parse(text, "config")
+        lines = config_lines(text)
+        if not self.can_change_machine() or self.pico_config is False:
+            return False
+        self.send("cfg begin", quiet=True)
+        for line in lines:
+            self.send(f"cfg + {line}", quiet=True)
+
+        def saved(reply):
+            if reply.get("type") == "params":
+                self.pico_config = text
+                self._set_machine(new, text, "pico", send=False)
+                self.log("Saved on the Pico. It uses this config from now on, also after a reset.")
+            if done:
+                done(reply)
+
+        self.send(f"cfg save {new.words()}", saved)
+        return True
+
+    def _set_machine(self, new, text, source, path=None, send=True):
         old = self.steps_per_turn
-        self.machine, self.machine_path = new, path
-        self.machine_choice.set(path.name)
-        self.machine_box.configure(values=list(self._machine_files()))
-        self.send(new.command())
+        self.machine, self.machine_text, self.machine_source = new, text, source
+        self.machine_path = path
+        if send:
+            self.send(new.command())
         axes = f"X: {new.x.describe()}." + (f" Y: {new.y.describe()}." if new.y else "")
-        self.log(f"Machine {path.name}. {axes} RPM and RPM/s are unchanged. Microstepping must "
+        name = path.name if path else "saved on the Pico" if source == "pico" else "edited"
+        self.log(f"Machine ({name}). {axes} RPM and RPM/s are unchanged. Microstepping must "
                  "match the switches. Click Zero position.")
         self._show_axes()
         self._steps_per_turn_changed(old)
+
+    def open_editor(self):
+        if self.editor:
+            self.editor.window.lift()
+        else:
+            self.editor = ConfigEditor(self)
 
     def _show_axes(self):
         """Shows the Y rows only in X/Y mode, and names X when there are two."""
@@ -460,13 +684,15 @@ class App:
                 self.vars[name].trace_add("write", lambda *_: self._show_step_rates())
         self._show_limits()
         row = len(SETTINGS)
-        ttk.Label(settings, text="Machine (config file)").grid(row=row, column=0, sticky="w", pady=2)
-        self.machine_box = ttk.Combobox(settings, textvariable=self.machine_choice, width=20,
-                                        values=list(self._machine_files()), state="readonly")
-        self.machine_box.grid(row=row, column=1, padx=8, sticky="w")
-        self.machine_box.bind("<<ComboboxSelected>>", lambda _event: self.change_machine())
-        self.reload_button = button(settings, "Reload", lambda: self.change_machine(self.machine_path))
-        self.reload_button.grid(row=row, column=2, sticky="w")
+        ttk.Label(settings, text="Machine").grid(row=row, column=0, sticky="w", pady=2)
+        # Across two columns, so it never widens the spinboxes' column.
+        machine_row = ttk.Frame(settings)
+        machine_row.grid(row=row, column=1, columnspan=2, padx=8, sticky="ew")
+        machine_row.columnconfigure(0, weight=1)
+        self.machine_name = ttk.Label(machine_row)
+        self.machine_name.grid(row=0, column=0, sticky="w")
+        self.edit_button = button(machine_row, "Edit config…", self.open_editor)
+        self.edit_button.grid(row=0, column=1, sticky="e")
         row += 1
         self.x_label = ttk.Label(settings, text="X")
         self.x_label.grid(row=row, column=0, sticky="nw", pady=2)
@@ -637,9 +863,9 @@ class App:
         allow(self.enable_button, idle and not s["enabled"])
         allow(self.disable_button, idle and s["enabled"])
         allow(self.zero_button, idle)
-        # Wiring and switches should only be changed with the driver off.
-        allow(self.machine_box, idle and not s["enabled"])
-        allow(self.reload_button, idle and not s["enabled"])
+        self.machine_name.configure(text=self.machine_label())
+        if self.editor:
+            self.editor.refresh()
         self.x_summary.configure(text=self.machine.x.summary())
         self.y_summary.configure(text=self.machine.y.summary() if self.machine.y else "")
         allow(self.back, idle and s["enabled"])
@@ -818,11 +1044,44 @@ class App:
                 return
             for name, *_ in SETTINGS:
                 self.vars[name].set(f"{round(self.from_pico(name, m[name]), 3):.10g}")
-            # The Pico starts with the A4988 on GP2-GP4 after a reset, so send the machine.
             if "machine" not in m:
                 self.log("This Pico's firmware doesn't take config files. Flash the new firmware.")
                 return
-            if m["machine"] != self.machine.words():
+            self.send("cfg", lambda reply: self._pico_config_read(reply, m["machine"]), quiet=True)
+
+    def _pico_config_read(self, reply, running):
+        """Uses the config saved on the Pico. Otherwise sends ours, as a Pico without one
+        starts with the A4988 on GP2-GP4. running: the `axes` words the Pico is using."""
+        use_ours = True
+        if reply.get("type") != "cfg":
+            self.pico_config = False
+            self.log("This Pico's firmware can't keep a config. Flash the new firmware to save "
+                     "one on it.")
+        elif not reply["saved"]:
+            self.pico_config = ""
+            self.log(f"Nothing is saved on this Pico yet. Using {self.machine_label().split(',')[0]}: "
+                     "click Edit config…, then Save to Pico to keep it there.")
+        else:
+            self.pico_config = text = reply["text"]
+            try:
+                new = machine.parse(text, "the Pico's config")
+            except machine.ConfigError as error:
+                self.log(f"{error} Fix it with Edit config….")
+                new = None
+            if new and self.config_arg:
+                self.log(f"Using {Path(self.config_arg).name} (--config), not the config saved "
+                         "on the Pico.")
+            elif new:
+                use_ours = False
+                if text != self.machine_text or self.machine_source != "pico":
+                    self._set_machine(new, text, "pico", send=new.words() != running)
+                elif new.words() != running:
+                    self.send(new.command())
+        if use_ours:
+            if self.machine_source == "pico":  # read from a Pico, but not this one's now
+                self.machine_source = "edited"
+                self._save_config()
+            if running != self.machine.words():
                 self.send(self.machine.command())
 
     # ---- actions ----
@@ -1302,7 +1561,7 @@ class App:
 def main():
     parser = argparse.ArgumentParser(description="Stepper dashboard")
     parser.add_argument("--port", help="serial port (default: find the Pico)")
-    parser.add_argument("--config", help="machine config file (default: the last one used)")
+    parser.add_argument("--config", help="use this machine config file, not the one saved on the Pico")
     parser.add_argument("--scale", type=float, help="make the window bigger, e.g. 1.5")
     args = parser.parse_args()
     root = tk.Tk()

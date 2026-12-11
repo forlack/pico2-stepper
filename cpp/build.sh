@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ./build.sh         build firmware
-# ./build.sh test    run the pin, planner, joined-move and several-axis tests on this computer
+# ./build.sh test    run the pin, saved config, planner, joined-move and several-axis tests on this computer
 # ./build.sh flash   build, then flash over USB (overwrites the Pico's program)
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
@@ -14,7 +14,9 @@ if [[ "${1:-}" == test ]]; then
     g++ -std=c++17 -O2 -Wall -Wextra -pthread -Isrc -Imotion tests/path_test.cpp src/path_planner.cpp motion/path.cpp motion/a2_packer.cpp -o build-test/path_test
     g++ -std=c++17 -O2 -Wall -Wextra -pthread -Imotion tests/multi_test.cpp motion/*.cpp -o build-test/multi_test
     g++ -std=c++17 -O2 -Wall -Wextra -Isrc tests/machine_test.cpp src/machine.cpp -o build-test/machine_test
+    g++ -std=c++17 -O2 -Wall -Wextra -Isrc tests/saved_config_test.cpp src/saved_config.cpp -o build-test/saved_config_test
     ./build-test/machine_test
+    ./build-test/saved_config_test
     ./build-test/planner_test
     ./build-test/path_test
     exec ./build-test/multi_test

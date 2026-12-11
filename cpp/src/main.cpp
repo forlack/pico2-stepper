@@ -7,15 +7,18 @@
 
 #include "config.hpp"
 #include "machine.hpp"
+#include "saved_config.hpp"
 #include "hardware/clocks.h"
+#include "hardware/flash.h"
 #include "pico/bootrom.h"
+#include "pico/flash.h"
 #include "pico/stdlib.h"
 #include "pio_batch_stepper.hpp"
 #include "xy_stepper.hpp"
 
 namespace {
 XyStepper xy;  // X/Y mode, when active: every motion command goes to it
-Machine wiring = [] {  // what is loaded. The PC sends its config file with `axes`
+Machine wiring = [] {  // what is loaded: the saved config (cfg), or what `axes` sent
     Machine m;
     m.axis[0] = machine::default_a4988();
     return m;
@@ -235,6 +238,114 @@ void handle_axes(PioBatchStepper& motor) {
     else print_params(motor);
 }
 
+// ---- the config saved in flash (saved_config.hpp) ----
+
+// The last sector of flash. Flashing new firmware leaves it alone.
+constexpr uint32_t kConfigOffset = PICO_FLASH_SIZE_BYTES - FLASH_SECTOR_SIZE;
+saved_config::Upload upload;
+uint8_t sector[saved_config::kRecordSize];  // what to write
+
+const uint8_t* saved_record() { return reinterpret_cast<const uint8_t*>(XIP_BASE + kConfigOffset); }
+
+bool stopped_and_off(PioBatchStepper& motor) {
+    if (xy.active()) {
+        const XyStatus s = xy.status();
+        return !s.moving && !s.enabled;
+    }
+    const StepperStatus s = motor.status();
+    return !s.moving && !s.enabled;
+}
+
+bool erase_only = false;
+
+// Runs with the other core paused and interrupts off: flash can't be read meanwhile.
+void write_sector(void*) {
+    flash_range_erase(kConfigOffset, FLASH_SECTOR_SIZE);
+    if (!erase_only) flash_range_program(kConfigOffset, sector, FLASH_SECTOR_SIZE);
+}
+
+// Writes `sector`, or only erases. A write takes about 50 ms, so only while stopped.
+const char* write_flash(PioBatchStepper& motor, bool erase) {
+    if (!stopped_and_off(motor)) return "stop and disable the driver first";
+    erase_only = erase;
+    return flash_safe_execute(write_sector, nullptr, 1000) == PICO_OK ? nullptr : "flash write failed";
+}
+
+void put_char(char c) { putchar_raw(c); }
+
+void print_saved() {
+    saved_config::Saved saved;
+    if (!saved_config::decode(saved_record(), saved)) {
+        printf("{\"type\":\"cfg\",\"saved\":false}\n");
+        return;
+    }
+    printf("{\"type\":\"cfg\",\"saved\":true,\"axes\":\"%s\",\"text\":\"", saved.axes);
+    saved_config::json_escape(saved.text, saved.text_length, put_char);
+    printf("\"}\n");
+}
+
+// cfg | cfg begin | cfg + LINE | cfg save AXES WORDS ... | cfg clear
+//   cfg save applies the words, as `axes` does, then saves them with the lines sent since
+//   cfg begin. The Pico applies the saved words when it starts. cfg clear forgets them.
+//   cfg + LINE is handled in handle(), before the line is split into words.
+void handle_cfg(PioBatchStepper& motor) {
+    const char* action = strtok(nullptr, " \t");
+    if (!action || !strcmp(action, "get")) {
+        print_saved();
+        return;
+    }
+    if (!strcmp(action, "begin")) {
+        upload.begin();
+        reply(nullptr);
+        return;
+    }
+    if (!strcmp(action, "clear")) {
+        reply(write_flash(motor, true));
+        return;
+    }
+    if (strcmp(action, "save")) {
+        reply("usage: cfg | cfg begin | cfg + LINE | cfg save AXES WORDS ... | cfg clear");
+        return;
+    }
+    const char* words[16];
+    int count = 0;
+    while (const char* word = strtok(nullptr, " \t")) {
+        if (count == 16) {
+            reply("too many words");
+            return;
+        }
+        words[count++] = word;
+    }
+    Machine m;
+    const char* error = upload.started() ? nullptr : "send cfg begin and the lines first";
+    if (!error) error = machine::parse(words, count, m);
+    char axes[96];
+    if (!error) {
+        machine::format(m, axes, sizeof axes);
+        error = saved_config::encode(axes, upload.text(), upload.length(), sector);
+    }
+    if (!error) error = apply(motor, m);  // also checks it is stopped with the driver off
+    if (!error) error = write_flash(motor, false);
+    upload.clear();
+    if (error) reply(error);
+    else print_params(motor);
+}
+
+// At startup: the saved wiring, if there is one.
+void load_saved(PioBatchStepper& motor) {
+    saved_config::Saved saved;
+    if (!saved_config::decode(saved_record(), saved)) return;
+    char words_text[saved_config::kMaxAxes + 1];
+    strcpy(words_text, saved.axes);
+    const char* words[16];
+    int count = 0;
+    for (char* word = strtok(words_text, " "); word && count < 16; word = strtok(nullptr, " ")) {
+        words[count++] = word;
+    }
+    Machine m;
+    if (!machine::parse(words, count, m)) apply(motor, m);
+}
+
 // Shortcuts for the default wiring: A4988 on GP2-GP4, ULN2003 on GP6-GP9.
 //   driver a4988 | driver uln2003 half|full: one motor
 //   xy on half|full: X on the ULN2003, Y on the A4988. xy off: the A4988 alone
@@ -294,7 +405,7 @@ void handle_xy_mode(const char* cmd, const char* a) {
         }
     } else if (is("help")) {
         printf("{\"type\":\"help\",\"commands\":\"X/Y mode: status | params | set NAME VALUE | "
-               "enable | disable | dry on/off | axes ... | xy on half/full | xy off | join begin [ACCEL [Y_WEIGHT]] | "
+               "enable | disable | dry on/off | axes ... | cfg ... | xy on half/full | xy off | join begin [ACCEL [Y_WEIGHT]] | "
                "join end | j DX DY SPEED ... | stop | abort | zero | bootsel\"}\n");
     } else {
         reply("not in X/Y mode: send xy off first");
@@ -342,8 +453,17 @@ void handle_joined(PioBatchStepper& motor, bool moves) {
 }
 
 void handle(PioBatchStepper& motor, char* line) {
+    // cfg + LINE: the rest of the line exactly as sent, spaces and all.
+    if (!strncmp(line, "cfg +", 5) && (line[5] == 0 || line[5] == ' ')) {
+        reply(upload.add_line(line[5] ? line + 6 : line + 5));
+        return;
+    }
     const char* cmd = strtok(line, " \t");
     if (!cmd) return;
+    if (!strcmp(cmd, "cfg")) {
+        handle_cfg(motor);
+        return;
+    }
     if (!strcmp(cmd, "j") || !strcmp(cmd, "join")) {
         handle_joined(motor, cmd[1] == 0);
         return;
@@ -458,7 +578,7 @@ void handle(PioBatchStepper& motor, char* line) {
         }
     } else if (is("help")) {
         printf("{\"type\":\"help\",\"commands\":\"status | params | set NAME VALUE | enable | "
-               "disable | dry on/off | axes ... | driver a4988 | driver uln2003 half/full | xy on half/full | move N | move_const N | join begin/end | j STEPS SPEED ... | bench PERIOD STEPS [fast/fastpad] | spin N [idle] | profile | stop | abort | zero | bootsel\"}\n");
+               "disable | dry on/off | axes ... | cfg ... | driver a4988 | driver uln2003 half/full | xy on half/full | move N | move_const N | join begin/end | j STEPS SPEED ... | bench PERIOD STEPS [fast/fastpad] | spin N [idle] | profile | stop | abort | zero | bootsel\"}\n");
     } else {
         reply("unknown command: try help");
     }
@@ -471,6 +591,7 @@ int main() {
     static PioBatchStepper motor;
     motor.init();
     xy.init();
+    load_saved(motor);
 
     char line[256];
     size_t length = 0;
@@ -481,7 +602,10 @@ int main() {
         if (c == '\n' || c == '\r') {
             line[length] = 0;
             last_command = time_us_64();
-            if (overflow) reply("line too long");
+            if (overflow) {
+                upload.clear();  // it may have been a config line
+                reply("line too long");
+            }
             else handle(motor, line);
             last_command = time_us_64();  // spin can take a while
             length = 0;

@@ -92,7 +92,12 @@
   `xy_uln` and `step_counter`, or `xy_step` and `edge_counter`. X is on pio0 and Y on
   pio1, whichever drivers they are. `axes` with only X loads the one-motor driver again.
 - Pins come from `AxisConfig` (`src/machine.*`), which parses and checks `axes` and is
-  tested on the PC. `rev` is applied in `main.cpp`: it negates that axis's moves and
+  tested on the PC. The saved config (`src/saved_config.*`, also tested on the PC) is one
+  record in the last flash sector: the `axes` words, the config text and a CRC-32.
+  `main.cpp` applies the words at startup. `cfg save` writes the sector through
+  `flash_safe_execute`, which pauses core 1 (set up with `flash_safe_execute_core_init`) and
+  turns interrupts off for the ~50 ms erase, so it's refused unless stopped with the driver
+  off. `rev` is applied in `main.cpp`: it negates that axis's moves and
   positions, so the drivers never see it.
 - It uses `MultiAxis` from `cpp/motion`, live, with two axes. Each packet carries a step
   bit, so an idle axis gets wait packets and keeps time with the other. Both programs
