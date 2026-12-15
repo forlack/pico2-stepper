@@ -1,4 +1,5 @@
 // Checks `axes` parsing and pin rules (src/machine.cpp) on the PC.
+#include <cmath>
 #include <cstdio>
 #include <sstream>
 #include <string>
@@ -119,6 +120,22 @@ int main() {
         if (machine::parse(w, 27, m) || !m.has_motion() || m.axis_velocity(0) != 50 ||
             m.axis_velocity(1) != 300 || m.accel() != 50 || m.axis[0].steps_per_mm() != 20) {
             printf("FAIL motion numbers\n");
+            ++failures;
+        }
+        // Caps for `move` and `j`: X at most 50 mm/s = 1,000 X microsteps/s; Y (4096/30 per mm)
+        // at most 300 mm/s; the path at most 300 mm/s. Weight: X microsteps per Y microstep.
+        const double ky = 4096 / 30.0, weight = 20 / ky;
+        const auto near = [](double a, double b) { return std::fabs(a - b) < 1e-6 * b; };
+        const bool ok = near(m.cap_speed(100, 0, 5000), 1000) && m.cap_speed(100, 0, 800) == 800 &&
+                        near(m.cap_speed(0, 100, 1e9, weight), 300 * 20) &&       // the path, in X units
+                        near(m.cap_speed(0, 100, 1e9, 1), 300 * ky) &&       // weight 1: Y's own units
+                        near(m.cap_speed(100, 100 / weight, 1e9, weight), 1000 * std::sqrt(2.0)) &&  // X limits a diagonal
+                        near(m.cap_accel(1e9), 50 * 20) && near(m.cap_accel(1e9, weight), 50 * 20) &&
+                        near(m.cap_accel(1e9, 1), 50 * 20);
+        Machine bare;
+        bare.axis[0] = machine::default_a4988();
+        if (!ok || bare.cap_speed(100, 0, 5000) != 5000 || bare.cap_accel(7) != 7) {
+            printf("FAIL caps for move and j\n");
             ++failures;
         }
     }

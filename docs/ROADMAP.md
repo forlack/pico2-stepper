@@ -31,11 +31,10 @@ From a quick web search on 2026-12-01, not a full review. **Not proven to be new
 
 This project is the motion controller: config, G-code, planner and step generation. Machines
 such as the wall plotter are separate projects that use it and add their own kinematics, UI
-and hardware. The user tests on an ESP32 when these are done; until then, test and simulate
-on the PC. Steps, in this order. **Status (2026-12-14):** 1-3 are built and pass every PC
+and hardware. Steps, in this order. **Status (2026-12-15):** 1-3 are built and pass every PC
 test, including the end-to-end test on a simulated ESP32 (`cpp/tests/sim_test.py`). The
-ESP32 firmware builds but **hasn't run on a real ESP32**, and the Pico's `gcode` command
-hasn't run on the Pico. 4 and 5 aren't started.
+ESP32 runs one 28BYJ-48 on real hardware (`esp32/README.md`); X/Y and the A4988 haven't run
+on it. The Pico's `gcode` command hasn't run on the Pico. 4 and 5 aren't started.
 
 1. **G-code in C++.** Port `cpp/gcode.py` to a plain C++ library (like `machine.cpp`),
    tested on the PC and built for the Pico and the ESP32. The board then parses G-code

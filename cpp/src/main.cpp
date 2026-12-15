@@ -31,6 +31,7 @@ MotionParams params;
 double corner_speed = 400;  // X/Y joined moves: through a 90 degree corner
 uint32_t queue_us = 20000;
 uint32_t cores = 1;  // for joined moves
+double joined_weight = 1;  // X/Y: the Y weight from join begin, for the config's caps
 
 const char* result_name(MoveResult r) {
     switch (r) {
@@ -176,6 +177,8 @@ void handle_xy_joined(bool moves) {
                 reply("usage: j DX DY SPEED [DX DY SPEED ...] (up to 8), speed 1..1000000");
                 return;
             }
+            // Never over the config's max_velocity (as G-code), whoever sends the move.
+            speed = wiring.cap_speed(list[count].d[0], list[count].d[1], speed, joined_weight);
             list[count].d[0] *= sign(0);
             list[count].d[1] *= sign(1);
             list[count++].speed = speed;
@@ -192,6 +195,8 @@ void handle_xy_joined(bool moves) {
             } else if (w && (!parse_number(w, weight) || weight < 0.001 || weight > 1000)) {
                 error = "Y weight range is 0.001..1000";
             } else {
+                joined_weight = weight;
+                accel = wiring.cap_accel(accel, weight);  // never over the config's max_accel
                 error = xy.begin_joined(accel, corner_speed, weight, params.limit_us, queue_us);
             }
         } else if (action && !strcmp(action, "end")) {
@@ -498,8 +503,8 @@ void handle_joined(PioBatchStepper& motor, bool moves) {
                 reply("usage: j STEPS SPEED [STEPS SPEED ...], speed 1..150000");
                 return;
             }
-            list[count].steps *= sign(0);
-            list[count++].speed = speed;
+            list[count].speed = wiring.cap_speed(list[count].steps, 0, speed);  // the config's max
+            list[count++].steps *= sign(0);
         }
         error = count ? motor.add_joined(list, count) : "no moves";
     } else {
@@ -510,7 +515,7 @@ void handle_joined(PioBatchStepper& motor, bool moves) {
             if (text && (!parse_number(text, accel) || accel < 1 || accel > 2000000)) {
                 error = "accel range is 1..2000000";
             } else {
-                error = motor.begin_joined(accel, params.limit_us, queue_us, cores == 2);
+                error = motor.begin_joined(wiring.cap_accel(accel), params.limit_us, queue_us, cores == 2);
             }
         } else if (action && !strcmp(action, "end")) {
             error = motor.end_joined();
@@ -591,7 +596,10 @@ void handle(PioBatchStepper& motor, char* line) {
             return;
         }
         MotionParams p = params;
-        if (is("move_const")) p.accel = 0;
+        // Never over the config's max_velocity and max_accel (as G-code).
+        p.speed = wiring.cap_speed(steps, 0, p.speed);
+        p.accel = is("move_const") ? 0 : wiring.cap_accel(p.accel);
+        p.start_speed = std::fmin(p.start_speed, p.speed);
         reply(motor.move(sign(0) * steps, p, queue_us));
     } else if (is("bench")) {
         // Constant rate through the whole pipeline, one step every PERIOD cycles.

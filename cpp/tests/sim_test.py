@@ -161,6 +161,21 @@ def run():
     assert gaps[-1] > gaps[len(gaps) // 2] * 1.5, "it should slow down before stopping"
     app.zero_button.invoke()
     pump(root, lambda: app.status["position"] == 0)
+
+    # The board caps raw commands at the config's limits too: a typed `move` at 40,000
+    # microsteps/s still goes no faster than max_velocity (10 mm/s).
+    before = len(sim.coil_steps())
+    app.send("set speed 40000")
+    app.send("set accel 2000000")
+    app.send("move 400")
+    pump(root, lambda: app.status["moving"], timeout=5)
+    pump(root, lambda: not app.status["moving"], timeout=10)
+    raw = sim.coil_steps()[before:]
+    gaps = [b[0] - a[0] for a, b in zip(raw, raw[1:])]
+    assert len(raw) == 400 and min(gaps) > 1e6 / (10 * spm) * 0.8, f"{len(raw)} steps, gap {min(gaps)} us"
+    app.send("move -400")
+    pump(root, lambda: app.status["moving"], timeout=5)
+    pump(root, lambda: not app.status["moving"] and app.status["position"] == 0, timeout=10)
     app.disable_button.invoke()
     pump(root, lambda: not app.status["enabled"])
 

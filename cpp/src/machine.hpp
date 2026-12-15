@@ -37,6 +37,13 @@ struct Machine {
     bool has_motion() const;
     double axis_velocity(int axis) const;  // mm/s: its own, never over the printer's
     double accel() const;                  // mm/s² along the path: the smallest given
+    // A safety net for moves that don't come from G-code (`move`, `j`): the most a joined
+    // move (dx, dy microsteps) may go, so no axis goes over its own max_velocity and the
+    // path stays under max_velocity. Speeds are along the path in weighted microsteps, one
+    // Y microstep counting as y_weight. Unchanged without motion numbers.
+    double cap_speed(double dx, double dy, double speed, double y_weight = 1) const;
+    // The most acceleration along the path in those units, in any direction.
+    double cap_accel(double accel, double y_weight = 1) const;
 };
 
 namespace machine {

@@ -1,5 +1,6 @@
 #include "machine.hpp"
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -17,6 +18,27 @@ double Machine::accel() const {
         if (c.type != AxisType::None && c.max_accel > 0 && c.max_accel < a) a = c.max_accel;
     }
     return a;
+}
+
+double Machine::cap_speed(double dx, double dy, double speed, double y_weight) const {
+    if (!has_motion()) return speed;
+    if (!xy()) dy = 0;
+    const double kx = axis[0].steps_per_mm(), ky = xy() ? axis[1].steps_per_mm() : 1;
+    const double length = std::hypot(dx, y_weight * dy);  // weighted microsteps
+    const double mm = std::hypot(dx / kx, dy / ky);
+    if (!(length > 0) || !(mm > 0)) return speed;
+    double cap = max_velocity * length / mm;
+    if (dx) cap = std::fmin(cap, axis_velocity(0) * kx * length / std::fabs(dx));
+    if (dy) cap = std::fmin(cap, axis_velocity(1) * ky * length / std::fabs(dy));
+    return std::fmin(speed, cap);
+}
+
+double Machine::cap_accel(double a, double y_weight) const {
+    if (!has_motion()) return a;
+    // Weighted microsteps per mm are fewest along one of the axes.
+    double per_mm = axis[0].steps_per_mm();
+    if (xy()) per_mm = std::fmin(per_mm, y_weight * axis[1].steps_per_mm());
+    return std::fmin(a, accel() * per_mm);
 }
 
 namespace machine {

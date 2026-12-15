@@ -7,7 +7,10 @@ interrupt makes each step. It speaks the same serial commands as the Pico firmwa
 the dashboard (`../cpp/dashboard.py`) works with it unchanged.
 
 **Status:** it builds, and its core passes the end-to-end test on a simulated ESP32
-(`../cpp/tests/sim_test.py`). **It hasn't run on a real ESP32 yet.**
+(`../cpp/tests/sim_test.py`). On 2026-12-15 it ran one 28BYJ-48 on a ULN2003 (GPIO 25, 26,
+27, 14) on an ESP32 DevKit with a CH340 USB chip: saved config, jogs, G-code on the board,
+Stop, Abort, a test run, closing the dashboard, Disable and the speed limits all worked.
+**X/Y and the A4988 haven't run on an ESP32 yet.**
 
 ## Build and flash
 

@@ -69,6 +69,7 @@ private:
     double speed_ = 800, accel_ = 1600, start_ = 80, limit_us_ = 10, corner_ = 400;
     uint32_t queue_us_ = 20000;
     int64_t planned_steps_ = 0;
+    double joined_weight_ = 1;  // the Y weight from join begin, for the config's caps
 
     char line_[256];
     size_t length_ = 0;

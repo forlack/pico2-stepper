@@ -499,7 +499,8 @@ def test_xy():
     app.vars["speed"].set("30")
     app.start_move(-1)
     pump(root, lambda: fake.moved and not fake.moving, timeout=8)
-    assert fake.moved[-1] == (0, -8192, 30 * 8192 / 60) and fake.begin_weight == 1
+    # Speeds along the path in X microsteps: a Y microstep counts as 0.5 (4,096 vs 8,192 a turn).
+    assert fake.moved[-1] == (0, -8192, 30 * 8192 / 60 * 0.5) and fake.begin_weight == 0.5
     assert fake.position == 0 and fake.position_y == -8192
 
     # G-code: X and Y together, along the path in X microsteps.
@@ -752,12 +753,26 @@ def main():
     assert len(warnings) == 1
 
     # Microstepping keeps the shaft motion the same, is saved, and needs the driver off.
-    fine = write_config("fine.cfg", (machine.CONFIG_DIR / "a4988.cfg").read_text()
-                        .replace("microsteps: 4", "microsteps: 16"))
+    # A config with limits too high to matter, so the Pico's own limits show.
+    unlimited = (machine.CONFIG_DIR / "a4988.cfg").read_text().replace("max_velocity: 450", "max_velocity: 100000")
+    fast = write_config("fast.cfg", unlimited)
+    fine = write_config("fine.cfg", unlimited.replace("microsteps: 4", "microsteps: 16"))
     fake = FakePico()
     root, app = open_app(fake)
     assert app.steps_per_turn == 800
     assert app.rate_labels["speed"].cget("text") == "800 µsteps/s"
+    # Jog settings are clamped to the config's limits, as G-code is: 450 mm/s at 30 mm a turn
+    # is 900 RPM (12,000 microsteps/s), and 600 mm/s² is 1,200 RPM/s.
+    app.vars["speed"].set("1000")
+    app.vars["accel"].set("5000")
+    settings = app.read_settings()
+    assert settings["speed"] == 12000 and settings["accel"] == 16000, settings
+    assert app.clamped == ["Jogging at 900 RPM, the config's max_velocity (1,000 RPM set)",
+                           "Accelerating at 1,200 RPM/s, the config's max_accel (5,000 RPM/s set)"], app.clamped
+    assert app.vars["speed"].get() == "1000"  # the box keeps what was typed
+    app.vars["speed"].set("60")
+    app.vars["accel"].set("120")
+    assert app.change_machine(fast)
     app.vars["speed"].set("11250")
     assert app.read_settings()["speed"] == 150000
     app.vars["speed"].set("60")
@@ -813,9 +828,11 @@ def main():
     pump(root, lambda: app.status["enabled"] and not app.can_change_machine())
     app.unit.set("turns")
     app.distance.set("1")
-    app.start_move(1)
+    app.start_move(1)  # 60 RPM: over the config's 20 RPM (10 mm/s at 30 mm a turn)
     pump(root, lambda: fake.sent("move"))
     assert fake.sent("move") == ["move 4096"]
+    assert abs(fake.params["speed"] - 20 * 4096 / 60) < 0.01  # sent at 20 RPM
+    assert "Jogging at 20 RPM, the config's max_velocity (60 RPM set)" in app.log_box.get("1.0", "end")
     close(root, app)
     # A reset Pico starts with the A4988, so the dashboard sends the machine again.
     fake = FakePico()

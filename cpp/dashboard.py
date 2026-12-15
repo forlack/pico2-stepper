@@ -393,6 +393,7 @@ class App:
         self.last_poll = 0.0
         self.vars = {name: tk.StringVar() for name, *_ in SETTINGS}
         self.early_log = []  # messages from before the log exists
+        self.clamped = []    # jog settings read_settings() lowered to the config's limits
         self.config_arg = config_path  # --config: use this file, not the Pico's config
         # The board's name from params: its pin rules, and whether it runs G-code itself.
         # Before connecting, the last one seen.
@@ -837,7 +838,7 @@ class App:
         # The arrows use whole numbers. Fractions can still be typed.
         for name, _label, low, high, _step in SETTINGS:
             self.spinboxes[name].configure(from_=math.ceil(self.from_pico(name, low)),
-                                           to=math.floor(self.from_pico(name, high)))
+                                           to=max(1, math.floor(self.from_pico(name, high))))
 
     def _show_step_rates(self):
         for name, label in self.rate_labels.items():
@@ -1123,8 +1124,34 @@ class App:
         self.dry_by_us = False
         self.send("enable")
 
+    def jog_limit(self, name, axis="X"):
+        """The config's most for a jog setting, in that axis's microsteps: its max_velocity
+        for speeds, and max_accel (the printer's, or the axis's own if lower)."""
+        stepper = self.machine.y if axis == "Y" and self.machine.y else self.machine.x
+        per_mm = stepper.steps_per_mm
+        if name == "accel":
+            own = stepper.max_accel or math.inf
+            return min(self.machine.max_accel, own) * per_mm
+        return self.machine.axis_velocity(stepper) * per_mm
+
+    def _clamp_jog(self, name, rpm, axis="X"):
+        """A jog setting (RPM or RPM/s), no higher than the config allows, as G-code is
+        slowed to it. Notes each clamp in self.clamped for the log."""
+        stepper = self.machine.y if axis == "Y" and self.machine.y else self.machine.x
+        most = self.jog_limit(name, axis) * 60 / stepper.steps_per_turn
+        if rpm <= most * (1 + 1e-9):
+            return rpm
+        option = "max_accel" if name == "accel" else "max_velocity"
+        unit = "RPM/s" if name == "accel" else "RPM"
+        what = "Accelerating" if name == "accel" else "Starting" if name == "start" else "Jogging"
+        self.clamped.append(f"{what} at {most:,.4g} {unit}{f' for {axis}' if self.xy else ''}, "
+                            f"the config's {option} ({rpm:,.4g} {unit} set)")
+        return most
+
     def read_settings(self, names=None):
-        """Return the settings in the Pico's units, or raise ValueError with a message."""
+        """Return the settings in the Pico's units, or raise ValueError with a message.
+        Speeds over the config's limits come back clamped to them (see self.clamped)."""
+        self.clamped = []
         values = {}
         for name, label, low, high, _step in SETTINGS:
             if names and name not in names:
@@ -1137,6 +1164,8 @@ class App:
                 where = f" at {self.machine.x.stepping}" if name in RPM_SETTINGS else ""
                 raise ValueError(f"{label}: must be between {self.from_pico(name, low):,.10g} "
                                  f"and {self.from_pico(name, high):,.10g}{where}")
+            if name in RPM_SETTINGS and not self.xy:  # X/Y jogs clamp for their own axis
+                value = self.to_pico(name, self._clamp_jog(name, self.from_pico(name, value)))
             values[name] = value
         return {**values, **FIXED_SETTINGS}
 
@@ -1166,6 +1195,8 @@ class App:
         except ValueError as error:
             self.log(str(error))
             return
+        for note in self.clamped:
+            self.log(note)
         # Send every setting, and move only once they have all been accepted.
         # Stop, Abort, an error or a disconnect clears the token, cancelling it.
         token = self.move_token = object()
@@ -1189,17 +1220,25 @@ class App:
         self._refresh()
 
     def _start_xy_move(self, direction):
-        """One axis as a joined move, in that axis's own microsteps (weight 1)."""
+        """One axis as a joined move. Speeds are along the path in X microsteps, one Y
+        microstep counting as `weight`, as for G-code, so the board can check the config."""
         axis = self.move_axis.get()
         per_rpm = self.axis_steps_per_turn(axis) / 60
+        weight = gcode.weight(self.machine.x.steps_per_mm, self.machine.y.steps_per_mm)
+        scale = weight if axis == "Y" else 1.0
         try:
             _values, steps = self.read_inputs(direction)
             limit = self.read_settings(("limit_us",))["limit_us"]
-            speed = float(self.vars["speed"].get()) * per_rpm
-            accel = float(self.vars["accel"].get()) * per_rpm
+            rpm, rpm_s = float(self.vars["speed"].get()), float(self.vars["accel"].get())
+            speed, accel = rpm * per_rpm, rpm_s * per_rpm
             if not 1 <= speed <= 150000 or not 1 <= accel <= 2000000:
                 raise ValueError(f"{axis}: speed must be 1-150,000 microsteps/s and acceleration "
                                  "1-2,000,000 microsteps/s²")
+            self.clamped = []
+            rpm, rpm_s = self._clamp_jog("speed", rpm, axis), self._clamp_jog("accel", rpm_s, axis)
+            speed, accel = rpm * per_rpm * scale, rpm_s * per_rpm * scale
+            for note in self.clamped:
+                self.log(note)
             if abs(steps) > 8_000_000:
                 raise ValueError("Distance: at most 8,000,000 microsteps in X/Y mode")
         except ValueError as error:
@@ -1208,7 +1247,7 @@ class App:
         move = f"{steps} 0" if axis == "X" else f"0 {steps}"
         token = self.move_token = object()
         commands = [(f"set limit_us {limit:.10g}", "params"), (f"set queue_us {FIXED_SETTINGS['queue_us']}", "params"),
-                    (f"join begin {accel:.10g} 1", "joined"), (f"j {move} {speed:.10g}", "joined"),
+                    (f"join begin {accel:.10g} {weight:.10g}", "joined"), (f"j {move} {speed:.10g}", "joined"),
                     ("join end", "joined")]
 
         def next_command(reply=None, at=0):

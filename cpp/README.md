@@ -124,7 +124,10 @@ so a reset never brings it up on the wrong pins.
 - Units are mm, as in Klipper. The G-code panel shows these limits; change them with Edit
   config…. G-code moves are capped so no axis goes over its own `max_velocity` and the path
   stays under `[printer]`'s. Acceleration is one value along the path: the smallest of
-  `[printer]`'s and each axis's. The Move panel (jogging one motor) still uses RPM.
+  `[printer]`'s and each axis's. The Move panel (jogging one motor) still uses RPM, and is
+  clamped to the config's limits as G-code is: the log says when, and which option sets it.
+- The board enforces them too: `move` and `j` are capped at the saved config's limits,
+  whoever sends them. G-code is capped by its parser.
 - On the Pico a config can be up to 3,800 bytes, with lines of up to 240 characters.
   Check reports anything longer.
 - The Pico stores the text exactly, comments included, along with the `axes` words the

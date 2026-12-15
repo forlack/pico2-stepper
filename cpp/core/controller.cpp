@@ -258,8 +258,12 @@ void Controller::handle_cfg() {
 const char* Controller::single_move(int32_t steps, double accel) {
     if (wiring_.xy()) return "not in X/Y mode: use joined moves";
     if (!steps) return nullptr;
-    if (const char* error = stepper_.begin_joined(accel, corner_, 1, limit_us_, queue_us_)) return error;
-    const TimerStepper::Move m{{sign(0) * steps, 0}, speed_};
+    // Never over the config's max_velocity and max_accel (as G-code).
+    const double speed = wiring_.cap_speed(steps, 0, speed_);
+    if (const char* error = stepper_.begin_joined(wiring_.cap_accel(accel), corner_, 1, limit_us_, queue_us_)) {
+        return error;
+    }
+    const TimerStepper::Move m{{sign(0) * steps, 0}, speed};
     if (const char* error = stepper_.add_joined(&m, 1)) {
         stepper_.abort();
         return error;
@@ -284,9 +288,10 @@ void Controller::handle_joined(bool moves) {
                 return reply(xy ? "usage: j DX DY SPEED [DX DY SPEED ...] (up to 8), speed 1..1000000"
                                 : "usage: j STEPS SPEED [STEPS SPEED ...], speed 1..150000");
             }
+            // Never over the config's max_velocity (as G-code), whoever sends the move.
+            list[count].speed = wiring_.cap_speed(list[count].d[0], dy, speed, joined_weight_);
             list[count].d[0] *= sign(0);
-            list[count].d[1] = sign(1) * dy;
-            list[count++].speed = speed;
+            list[count++].d[1] = sign(1) * dy;
         }
         error = count ? stepper_.add_joined(list, count) : "no moves";
     } else {
@@ -301,7 +306,9 @@ void Controller::handle_joined(bool moves) {
                 error = "Y weight range is 0.001..1000";
             } else {
                 planned_steps_ = 0;
-                error = stepper_.begin_joined(accel, corner_, weight, limit_us_, queue_us_);
+                joined_weight_ = weight;
+                error = stepper_.begin_joined(wiring_.cap_accel(accel, weight), corner_, weight, limit_us_,
+                                              queue_us_);
             }
         } else if (action && !strcmp(action, "end")) {
             error = stepper_.end_joined();
