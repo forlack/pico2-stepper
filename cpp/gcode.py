@@ -65,10 +65,11 @@ def weight(steps_per_mm, y_steps_per_mm):
     return steps_per_mm / y_steps_per_mm
 
 
-def parse(text, steps_per_mm, max_speed, start_steps=0, x_only=False, y=None):
+def parse(text, steps_per_mm, max_speed, start_steps=0, x_only=False, y=None, path_speed=None):
     """steps_per_mm: microsteps per mm. max_speed: mm/s. start_steps: where X is now.
     y: (microsteps per mm, max speed in mm/s, where Y is now) for X/Y moves. Each move is
-    then slowed so neither axis goes over its own max speed."""
+    then slowed so neither axis goes over its own max speed. path_speed: the most along the
+    path in mm/s (the config's [printer] max_velocity)."""
     program = Program()
     job = Job()
     axes = "XY" if y else "X"
@@ -244,6 +245,8 @@ def parse(text, steps_per_mm, max_speed, start_steps=0, x_only=False, y=None):
             mm = [s / k for s, k in zip(steps, per_mm)]
             length = math.hypot(*mm)
             cap = min((t * length / abs(d) for t, d in zip(tops, mm) if d), default=tops[0])
+            if path_speed:
+                cap = min(cap, path_speed)
             speed = (cap if feed is None else feed) * steps_per_mm
             if speed < 1:
                 error("F is too slow (under 1 microstep/s)")

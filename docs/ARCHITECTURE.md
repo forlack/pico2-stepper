@@ -61,7 +61,7 @@
 - If no command arrives for 1 second, it brakes to a stop (`host_timeout`). This includes
   while it waits for moves, but not single moves.
 
-### G-code (`cpp/gcode.py`, `cpp/dashboard.py`)
+### G-code (`cpp/gcode.py`, `cpp/dashboard.py`; on the board: see the core section)
 
 - `gcode.py` turns text into jobs: joined moves in whole microsteps, each followed by a
   pause. It works from exact positions, so rounding never adds up. Any line it can't
@@ -111,6 +111,39 @@
 - An axis that stalls before it has finished is an underrun, and both stop at once. Stop
   takes back unsent packets and brakes both along the path (`MultiAxis::stop`).
 - Positions come from counted steps, as in the one-motor driver.
+
+## The motion-controller core: shared by every board
+
+    machine config (machine.py on the PC; src/machine.* on the board: the `axes` words)
+      -> G-code: motion/gcode.* (C++ port of gcode.py, checked against it)
+      -> kinematics hook: motion/kinematics.hpp (Cartesian built in; machines add their own)
+      -> motion/gcode_runner.*: lines in, a move queue, pauses, out to a JoinedOutput
+      -> the board's joined-move planner -> step output
+
+| Board | Step output | Code |
+|---|---|---|
+| Pico 2 | PIO and DMA, A2 packets | `src/main.cpp`, `src/pio_batch_stepper.*`, `src/xy_stepper.*` |
+| ESP32 | D: a timer interrupt per step, playing the same `MultiAxis` packets | `core/timer_stepper.*`, `core/controller.*`, `esp32/src/main.cpp` |
+| PC simulator | The ESP32's core with a real-time "interrupt" and a pin log | `sim/sim_board.cpp` |
+
+- **Plain C++, tested on the PC:** `motion/` (planner, packers, G-code, runner), `src/machine.*`,
+  `src/saved_config.*` and `core/`. Only `src/main.cpp`, the Pico drivers and
+  `esp32/src/main.cpp` touch hardware. `core/platform.hpp` is everything a board without
+  PIO provides: pins, a timer that calls back at a set time, a lock, storage and serial.
+- **One protocol.** The Pico firmware and `core/controller.*` answer the same commands, so
+  the dashboard doesn't care which board it has. The Pico's command code is still its own
+  (`src/main.cpp`, with benchmarks the ESP32 lacks); `tests/sim_test.py` covers the
+  ESP32's, the dashboard test's fake Pico covers what the dashboard expects. Joining the
+  two command layers is a possible later step.
+- **The config says nothing about the board.** The board reports its name in `params`,
+  and the dashboard and firmware check pins with that board's rules (`BOARDS` in
+  `machine.py`, `machine::set_board`). The `axes` words carry steps per turn, mm per turn
+  and the limits, so the board can run G-code without the PC knowing more.
+- **D on the ESP32:** `MultiAxis` plans joined moves and packs each axis into packets, as
+  on the Pico, but with no packet overhead and a 10 MHz clock. `poll()` keeps up to 5 ms of
+  packets in a small ring per axis; Stop can take back anything not yet there. The timer
+  interrupt makes each step at its time (`when + period * k`), arms the next, and moves to
+  the next packet. A ULN2003 step writes a coil pattern to its four pins at once.
 
 ## Benchmark firmware (`cpp/abc`): separate, and the driver is always off
 

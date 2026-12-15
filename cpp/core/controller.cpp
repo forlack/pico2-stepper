@@ -1,0 +1,411 @@
+#include "controller.hpp"
+
+#include <cerrno>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+namespace {
+Platform* printing_to = nullptr;  // for json_escape's callback
+
+void put_char(char c) { printing_to->write(&c, 1); }
+
+const char* b(bool v) { return v ? "true" : "false"; }
+
+bool parse_number(const char* text, double& out) {
+    if (!text) return false;
+    char* end;
+    out = strtod(text, &end);
+    return end != text && *end == 0 && std::isfinite(out);
+}
+
+bool parse_steps(const char* text, int32_t& out) {
+    if (!text) return false;
+    char* end;
+    errno = 0;
+    const long long v = strtoll(text, &end, 10);
+    if (errno || end == text || *end || v < -1000000000LL || v > 1000000000LL) return false;
+    out = static_cast<int32_t>(v);
+    return true;
+}
+}  // namespace
+
+void Controller::out(const char* format, ...) {
+    char text[640];
+    va_list args;
+    va_start(args, format);
+    const int n = vsnprintf(text, sizeof text, format, args);
+    va_end(args);
+    if (n > 0) p_.write(text, static_cast<size_t>(n) < sizeof text ? n : sizeof text - 1);
+}
+
+void Controller::reply(const char* error) {
+    if (error) out("{\"type\":\"error\",\"message\":\"%s\"}\n", error);
+    else out("{\"type\":\"ok\"}\n");
+}
+
+void Controller::reply_room(const char* error) {
+    if (!error) out("{\"type\":\"gcode\",\"room\":%lu}\n", (unsigned long)runner_.room());
+    else if (!strcmp(error, "busy")) out("{\"type\":\"busy\",\"room\":%lu}\n", (unsigned long)runner_.room());
+    else reply(error);
+}
+
+// ---- Startup ----
+
+void Controller::start() {
+    joined_.c = this;
+    saved_config::Saved saved;
+    if (p_.load_record(record_) && saved_config::decode(record_, saved)) {
+        char text[saved_config::kMaxAxes + 1];
+        snprintf(text, sizeof text, "%s", saved.axes);
+        const char* words[machine::kMaxWords];
+        int count = 0;
+        for (char* w = strtok(text, " "); w && count < machine::kMaxWords; w = strtok(nullptr, " ")) {
+            words[count++] = w;
+        }
+        Machine m;
+        if (!machine::parse(words, count, m)) apply(m);
+    }
+    last_command_ = p_.now_us();
+}
+
+const char* Controller::apply(const Machine& m) {
+    if (const char* error = stepper_.start(m)) return error;
+    wiring_ = m;
+    has_machine_ = true;
+    return nullptr;
+}
+
+// ---- The main loop ----
+
+void Controller::poll() {
+    for (int c; (c = p_.read_char()) >= 0;) {
+        if (c == '\n' || c == '\r') {
+            line_[length_] = 0;
+            last_command_ = p_.now_us();
+            if (overflow_) {
+                upload_.clear();
+                reply("line too long");
+            } else if (length_) {
+                handle(line_);
+            }
+            last_command_ = p_.now_us();
+            length_ = 0;
+            overflow_ = false;
+        } else if (length_ < sizeof line_ - 1) {
+            line_[length_++] = static_cast<char>(c);
+        } else {
+            overflow_ = true;
+        }
+    }
+    // The PC sends the moves, and the user needs it for Stop.
+    if (p_.now_us() - last_command_ > kHostTimeoutUs && stepper_.joined_active()) {
+        runner_.cancel();
+        stepper_.stop(StepResult::HostTimeout);
+    }
+    stepper_.poll();
+    runner_.poll();
+    if (runner_.take_finished()) {
+        const bool done = runner_.state() == GcodeRunner::State::Done;
+        out("{\"type\":\"gcode_done\",\"result\":\"%s\",\"lines\":%lu,\"message\":\"%s\"}\n",
+            done ? "complete" : "failed", (unsigned long)runner_.lines(), done ? "" : runner_.error());
+    }
+    if (stepper_.take_finished()) print_status("finished");
+}
+
+// ---- Reports ----
+
+void Controller::print_status(const char* type) {
+    const TimerStatus s = stepper_.status();
+    if (wiring_.xy()) {
+        out("{\"type\":\"%s\",\"axes\":\"xy\",\"moving\":%s,\"enabled\":%s,\"dry\":%s,"
+            "\"position\":%lld,\"position_y\":%lld,\"position_certain\":%s,\"planned_speed\":0,"
+            "\"elapsed_us\":%llu,\"queued_packets\":0,\"late_steps\":%lu,\"joined\":%s,"
+            "\"free_moves\":%lu,\"segments\":%lu,\"result\":\"%s\",\"coils\":%lu,\"coils_y\":%lu,"
+            "\"gcode_room\":%lu}\n",
+            type, b(s.moving), b(s.enabled), b(s.dry_run), (long long)(sign(0) * s.position[0]),
+            (long long)(sign(1) * s.position[1]), b(s.position_certain), (unsigned long long)s.elapsed_us,
+            (unsigned long)s.late_steps, b(s.moving), (unsigned long)s.free_moves,
+            (unsigned long)s.segments, step_result_name(s.result), (unsigned long)s.coils[0],
+            (unsigned long)s.coils[1], (unsigned long)runner_.room());
+        return;
+    }
+    out("{\"type\":\"%s\",\"moving\":%s,\"enabled\":%s,\"dry\":%s,\"position\":%lld,"
+        "\"position_certain\":%s,\"planned_speed\":%.1f,\"planned_steps\":%llu,"
+        "\"emitted_steps\":%lu,\"planned_us\":0,\"elapsed_us\":%llu,"
+        "\"queued_packets\":0,\"planned_packets\":0,\"late_steps\":%lu,\"joined\":%s,"
+        "\"free_moves\":%lu,\"segments\":%lu,\"dir_pin\":0,\"cores\":1,\"result\":\"%s\","
+        "\"coils\":%lu,\"gcode_room\":%lu}\n",
+        type, b(s.moving), b(s.enabled), b(s.dry_run), (long long)(sign(0) * s.position[0]),
+        b(s.position_certain), s.moving ? speed_ : 0.0,
+        (unsigned long long)(planned_steps_ ? planned_steps_ : s.steps[0]), (unsigned long)s.steps[0],
+        (unsigned long long)s.elapsed_us, (unsigned long)s.late_steps, b(s.moving),
+        (unsigned long)s.free_moves, (unsigned long)s.segments, step_result_name(s.result),
+        (unsigned long)s.coils[0], (unsigned long)runner_.room());
+}
+
+void Controller::print_params() {
+    char axes[machine::kMaxFormatted] = "";
+    if (has_machine_) machine::format(wiring_, axes, sizeof axes);
+    const AxisConfig& x = wiring_.axis[0];
+    const char* driver = !has_machine_ || wiring_.xy() ? "none" : x.type == AxisType::Uln2003 ? "uln2003" : "a4988";
+    out("{\"type\":\"params\",\"speed\":%.3f,\"accel\":%.3f,\"start\":%.3f,"
+        "\"batch_us\":2000,\"queue_us\":%lu,\"a2\":1,\"limit_us\":%.3f,"
+        "\"cores\":1,\"batch_steps\":0,\"driver\":\"%s\",\"coils\":\"%s\","
+        "\"axes\":\"%s\",\"corner\":%.3f,\"machine\":\"%s\",\"board\":\"%s\"}\n",
+        speed_, accel_, start_, (unsigned long)queue_us_, limit_us_, driver, x.half ? "half" : "full",
+        wiring_.xy() ? "xy" : "one", corner_, axes, p_.name());
+}
+
+void Controller::print_saved() {
+    saved_config::Saved saved;
+    if (!p_.load_record(record_) || !saved_config::decode(record_, saved)) {
+        out("{\"type\":\"cfg\",\"saved\":false}\n");
+        return;
+    }
+    out("{\"type\":\"cfg\",\"saved\":true,\"axes\":\"%s\",\"text\":\"", saved.axes);
+    printing_to = &p_;
+    saved_config::json_escape(saved.text, saved.text_length, put_char);
+    out("\"}\n");
+}
+
+// ---- Commands ----
+
+const char* Controller::set_param(const char* name, const char* text) {
+    double v;
+    if (!name || !parse_number(text, v)) return "usage: set <name> <number>";
+    const auto in = [&](double lo, double hi) { return v >= lo && v <= hi; };
+    if (!strcmp(name, "speed")) {
+        if (!in(1, limits_.max_speed)) return "speed is too high for this board";
+        speed_ = v;
+    } else if (!strcmp(name, "accel")) {
+        if (!in(1, 2000000)) return "accel range is 1..2000000";
+        accel_ = v;
+    } else if (!strcmp(name, "start")) {
+        if (!in(1, 5000)) return "start range is 1..5000";
+        start_ = v;
+    } else if (!strcmp(name, "queue_us")) {
+        if (!in(5000, 100000)) return "queue_us range is 5000..100000";
+        queue_us_ = static_cast<uint32_t>(v);
+    } else if (!strcmp(name, "limit_us")) {
+        if (!in(1, 25)) return "limit_us range is 1..25";
+        limit_us_ = v;
+    } else if (!strcmp(name, "corner")) {
+        if (!in(0, 150000)) return "corner range is 0..150000";
+        corner_ = v;
+    } else if (!strcmp(name, "a2") || !strcmp(name, "cores") || !strcmp(name, "batch_us")) {
+        // The Pico's choices: this board always packs as A2 on one core.
+    } else {
+        return "names: speed accel start queue_us limit_us corner";
+    }
+    return nullptr;
+}
+
+void Controller::handle_axes() {
+    const char* words[machine::kMaxWords];
+    int count = 0;
+    while (const char* word = strtok(nullptr, " \t")) {
+        if (count == machine::kMaxWords) return reply("too many words");
+        words[count++] = word;
+    }
+    const char* error = nullptr;
+    if (count) {
+        Machine m;
+        error = machine::parse(words, count, m);
+        if (!error) error = apply(m);
+    }
+    if (error) reply(error);
+    else print_params();
+}
+
+void Controller::handle_cfg() {
+    const char* action = strtok(nullptr, " \t");
+    if (!action || !strcmp(action, "get")) return print_saved();
+    if (!strcmp(action, "begin")) {
+        upload_.begin();
+        return reply(nullptr);
+    }
+    if (!strcmp(action, "clear")) {
+        const TimerStatus s = stepper_.status();
+        if (s.moving || s.enabled) return reply("stop and disable the driver first");
+        return reply(p_.erase_record() ? nullptr : "storage write failed");
+    }
+    if (strcmp(action, "save")) return reply("usage: cfg | cfg begin | cfg + LINE | cfg save AXES WORDS ... | cfg clear");
+    const char* words[machine::kMaxWords];
+    int count = 0;
+    while (const char* word = strtok(nullptr, " \t")) {
+        if (count == machine::kMaxWords) return reply("too many words");
+        words[count++] = word;
+    }
+    Machine m;
+    const char* error = upload_.started() ? nullptr : "send cfg begin and the lines first";
+    if (!error) error = machine::parse(words, count, m);
+    char axes[machine::kMaxFormatted];
+    if (!error) {
+        machine::format(m, axes, sizeof axes);
+        error = saved_config::encode(axes, upload_.text(), upload_.length(), record_);
+    }
+    if (!error) error = apply(m);  // also checks it is stopped with the driver off
+    if (!error && !p_.save_record(record_)) error = "storage write failed";
+    upload_.clear();
+    if (error) reply(error);
+    else print_params();
+}
+
+// One motor: a joined move of one, with this acceleration, at the speed setting.
+const char* Controller::single_move(int32_t steps, double accel) {
+    if (wiring_.xy()) return "not in X/Y mode: use joined moves";
+    if (!steps) return nullptr;
+    if (const char* error = stepper_.begin_joined(accel, corner_, 1, limit_us_, queue_us_)) return error;
+    const TimerStepper::Move m{{sign(0) * steps, 0}, speed_};
+    if (const char* error = stepper_.add_joined(&m, 1)) {
+        stepper_.abort();
+        return error;
+    }
+    planned_steps_ = steps < 0 ? -static_cast<int64_t>(steps) : steps;
+    return stepper_.end_joined();
+}
+
+// join begin [ACCEL [Y_WEIGHT]] | join end | j STEPS SPEED ... | j DX DY SPEED ...
+void Controller::handle_joined(bool moves) {
+    const char* error = nullptr;
+    const bool xy = wiring_.xy();
+    if (moves) {
+        TimerStepper::Move list[16];
+        uint32_t count = 0;
+        while (const char* first = strtok(nullptr, " \t")) {
+            double speed;
+            int32_t dy = 0;
+            if (count == (xy ? 8u : 16u) || !parse_steps(first, list[count].d[0]) ||
+                (xy && !parse_steps(strtok(nullptr, " \t"), dy)) ||
+                !parse_number(strtok(nullptr, " \t"), speed) || speed < 1 || speed > 1000000) {
+                return reply(xy ? "usage: j DX DY SPEED [DX DY SPEED ...] (up to 8), speed 1..1000000"
+                                : "usage: j STEPS SPEED [STEPS SPEED ...], speed 1..150000");
+            }
+            list[count].d[0] *= sign(0);
+            list[count].d[1] = sign(1) * dy;
+            list[count++].speed = speed;
+        }
+        error = count ? stepper_.add_joined(list, count) : "no moves";
+    } else {
+        const char* action = strtok(nullptr, " \t");
+        if (action && !strcmp(action, "begin")) {
+            double accel = accel_, weight = 1;
+            const char* a = strtok(nullptr, " \t");
+            const char* w = strtok(nullptr, " \t");
+            if (a && (!parse_number(a, accel) || accel < 1 || accel > 2000000)) {
+                error = "accel range is 1..2000000";
+            } else if (w && (!parse_number(w, weight) || weight < 0.001 || weight > 1000)) {
+                error = "Y weight range is 0.001..1000";
+            } else {
+                planned_steps_ = 0;
+                error = stepper_.begin_joined(accel, corner_, weight, limit_us_, queue_us_);
+            }
+        } else if (action && !strcmp(action, "end")) {
+            error = stepper_.end_joined();
+        } else {
+            error = "usage: join begin [ACCEL [Y_WEIGHT]] | join end";
+        }
+    }
+    if (error) reply(error);
+    else out("{\"type\":\"joined\",\"free_moves\":%lu}\n", (unsigned long)stepper_.free_moves());
+}
+
+void Controller::handle_gcode() {
+    const char* action = strtok(nullptr, " \t");
+    const char* option = strtok(nullptr, " \t");
+    if (action && !strcmp(action, "begin") && (!option || !strcmp(option, "xonly"))) {
+        const TimerStatus s = stepper_.status();
+        if (!s.enabled && !s.dry_run) return reply("driver disabled: send enable, or dry on");
+        planned_steps_ = 0;
+        reply_room(runner_.begin(wiring_, limits_, joined_, option != nullptr));
+    } else if (action && !strcmp(action, "end") && !option) {
+        runner_.end();
+        reply_room(nullptr);
+    } else {
+        reply("usage: gcode begin [xonly] | gcode end, and g LINE for each line");
+    }
+}
+
+void Controller::handle(char* line) {
+    // Lines taken exactly as sent: a config line, or a line of G-code.
+    if (!strncmp(line, "cfg +", 5) && (line[5] == 0 || line[5] == ' ')) {
+        return reply(upload_.add_line(line[5] ? line + 6 : line + 5));
+    }
+    if (line[0] == 'g' && (line[1] == ' ' || line[1] == 0)) {
+        return reply_room(runner_.line(line[1] ? line + 2 : line + 1));
+    }
+    const char* cmd = strtok(line, " \t");
+    if (!cmd) return;
+    const auto is = [&](const char* name) { return !strcmp(cmd, name); };
+    if (is("j") || is("join")) return handle_joined(cmd[1] == 0);
+    if (is("axes")) return handle_axes();
+    if (is("cfg")) return handle_cfg();
+    if (is("gcode")) return handle_gcode();
+    const char* a = strtok(nullptr, " \t");
+    const char* b2 = strtok(nullptr, " \t");
+    if (is("status")) {
+        print_status("status");
+    } else if (is("params")) {
+        print_params();
+    } else if (is("set")) {
+        const char* error = set_param(a, b2);
+        if (error) reply(error);
+        else print_params();
+    } else if (!has_machine_ && !is("help")) {
+        reply("no machine: send axes, or save a config from the dashboard");
+    } else if (is("enable")) {
+        reply(stepper_.enable());
+    } else if (is("disable")) {
+        reply(stepper_.disable());
+    } else if (is("dry")) {
+        if (a && !strcmp(a, "on")) reply(stepper_.set_dry_run(true));
+        else if (a && !strcmp(a, "off")) reply(stepper_.set_dry_run(false));
+        else reply("usage: dry on|off");
+    } else if (is("move") || is("move_const")) {
+        int32_t steps;
+        if (!parse_steps(a, steps)) return reply("usage: move|move_const <microsteps>, up to +/-1000000000");
+        reply(single_move(steps, is("move_const") ? 2000000 : accel_));
+    } else if (is("stop")) {
+        runner_.cancel();
+        stepper_.stop();
+        reply(nullptr);
+    } else if (is("abort")) {
+        runner_.cancel();
+        stepper_.abort();
+        reply(nullptr);
+    } else if (is("zero")) {
+        reply(stepper_.zero());
+    } else if (is("help")) {
+        out("{\"type\":\"help\",\"commands\":\"status | params | set NAME VALUE | enable | disable | "
+            "dry on/off | axes ... | cfg ... | gcode begin/end | g LINE | move N | move_const N | "
+            "join begin/end | j ... | stop | abort | zero\"}\n");
+    } else if (is("driver") || is("xy") || is("bench") || is("spin") || is("profile") || is("bootsel")) {
+        reply("not on this board: use axes, or a config from the dashboard");
+    } else {
+        reply("unknown command: try help");
+    }
+}
+
+// ---- The runner's view of the joined moves ----
+
+const char* Controller::Joined::begin(double accel, double corner, double y_weight) {
+    return c->stepper_.begin_joined(accel, corner, y_weight, c->limit_us_, c->queue_us_);
+}
+
+const char* Controller::Joined::add(const gcode::Move* m, uint32_t count) {
+    TimerStepper::Move list[16];
+    for (uint32_t i = 0; i < count; ++i) {
+        list[i] = {{c->sign(0) * m[i].steps[0], c->wiring_.xy() ? c->sign(1) * m[i].steps[1] : 0}, m[i].speed};
+    }
+    return c->stepper_.add_joined(list, count);
+}
+
+const char* Controller::Joined::end() { return c->stepper_.end_joined(); }
+uint32_t Controller::Joined::free_moves() { return c->stepper_.free_moves(); }
+uint32_t Controller::Joined::max_batch() { return c->wiring_.xy() ? 8 : 16; }
+bool Controller::Joined::moving() { return c->stepper_.status().moving; }
+int64_t Controller::Joined::position(int axis) { return c->sign(axis) * c->stepper_.status().position[axis]; }
+uint64_t Controller::Joined::now_us() { return c->p_.now_us(); }

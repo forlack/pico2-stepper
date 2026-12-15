@@ -18,7 +18,16 @@
 #include "a2_packer.hpp"
 #include "path.hpp"
 
-constexpr int kAxes = 4;
+// The most axes, and planned moves kept. A small board builds with fewer, to save RAM:
+// the ESP32 uses 3 axes and 256 moves (-DMOTION_AXES=3 -DMOTION_QUEUE=256), about 64 KB.
+// (Not 2: LookAhead<2> is the one-motor X/Y planner, with its own move type.)
+#ifndef MOTION_AXES
+#define MOTION_AXES 4
+#endif
+#ifndef MOTION_QUEUE
+#define MOTION_QUEUE 512
+#endif
+constexpr int kAxes = MOTION_AXES;
 using AxisMove = PathMove<kAxes>;
 
 // A planned move, with each axis's part of it. Times are in units of 1/64 cycle.
@@ -32,7 +41,7 @@ struct QueuedMove {
 // Planned moves, written by whoever has the look-ahead claim and read by every axis.
 class PathQueue {
 public:
-    static constexpr uint32_t kSize = 512;  // power of two
+    static constexpr uint32_t kSize = MOTION_QUEUE;  // power of two
 
     void begin() {  // only when nothing is using it
         head_.store(0, std::memory_order_relaxed);

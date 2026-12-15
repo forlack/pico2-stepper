@@ -32,20 +32,29 @@ From a quick web search on 2026-12-01, not a full review. **Not proven to be new
 This project is the motion controller: config, G-code, planner and step generation. Machines
 such as the wall plotter are separate projects that use it and add their own kinematics, UI
 and hardware. The user tests on an ESP32 when these are done; until then, test and simulate
-on the PC. Steps, in this order:
+on the PC. Steps, in this order. **Status (2026-12-14):** 1-3 are built and pass every PC
+test, including the end-to-end test on a simulated ESP32 (`cpp/tests/sim_test.py`). The
+ESP32 firmware builds but **hasn't run on a real ESP32**, and the Pico's `gcode` command
+hasn't run on the Pico. 4 and 5 aren't started.
 
 1. **G-code in C++.** Port `cpp/gcode.py` to a plain C++ library (like `machine.cpp`),
    tested on the PC and built for the Pico and the ESP32. The board then parses G-code
    itself, so a plot can run without a PC.
-   - **mm per turn moves into the config file,** per stepper, as Klipper's
-     `rotation_distance` (mm of travel per full turn of the motor shaft). The board needs it
-     to turn mm into steps; today it's a dashboard setting.
+   - **Done:** `motion/gcode.*`, checked against `gcode.py` by `tests/gcode_cross_test.py`.
+     Limits are in the config, in mm, as Klipper: `[printer]` `max_velocity`, `max_accel`,
+     `square_corner_velocity`, and per stepper `rotation_distance` and optional own limits.
+     The board runs it with `gcode begin` / `g LINE` / `gcode end` (`motion/gcode_runner.*`).
+   - **Later:** per-move acceleration for per-axis limits (one path value now, the
+     smallest), and arcs (G2/G3), which Inkscape output often uses.
 2. **A kinematics hook** between the parser and the planner, as in FluidNC. Cartesian X/Y is
    built in (each axis: mm / rotation_distance × steps per turn). A machine project adds its
    own, such as the wall plotter's cord lengths, cutting lines into short segments first.
+   **Done:** `motion/kinematics.hpp`, tested with a two-cord example. The config names it
+   (`kinematics: cartesian`). A line that makes more than 128 segments is refused for now.
 3. **The ESP32 build, with D** (see "Other boards" below), including unipolar coil switching
    from the step timer. It speaks the same commands as the Pico, so the dashboard works
-   with either.
+   with either. **Done:** `esp32/` (PlatformIO, ESP-IDF) on `core/`; see `esp32/README.md`.
+   ULN2003 pins can be any four free pins. Next: the user's test with one 28BYJ-48.
 4. **Run from a file stored on the board,** as FluidNC's `$LocalFS/Run` does. The dashboard
    uploads it and becomes the control panel.
 5. **G-code over WiFi** (ESP32), streamed like a FluidNC sender (send a line, wait for `ok`)

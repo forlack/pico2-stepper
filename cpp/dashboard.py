@@ -23,7 +23,6 @@ import machine
 # Settings saved before config files: which example matches them.
 OLD_DRIVERS = {"a4988": "a4988.cfg", "uln2003": "byj-uln2003.cfg",
                "byj_a4988": "byj-bipolar-a4988.cfg"}
-CORNER_MM_S = 5  # X/Y G-code: speed through a 90 degree corner, as Klipper's default
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "stepper-dashboard.json"
 MAX_MOVE = 1_000_000_000
 POLL_MS = 150
@@ -42,18 +41,25 @@ SETTINGS = [
 # Always A2 packing, with 20 ms planned ahead. Stop takes back what hasn't been sent, so a
 # longer queue hardly changes how soon it brakes. Normal packing is still in the firmware.
 FIXED_SETTINGS = {"a2": 1, "queue_us": 20000}
-# G-code limits, in real units, so they don't depend on microstepping.
-GCODE_SETTINGS = [
-    ("max_rpm", "Max speed (RPM)", 900),
-    ("max_rpm_s", "Max acceleration (RPM/s)", 1200),
-    ("mm_per_turn", "mm per turn (motor)", 30),
-    ("y_max_rpm", "Y max speed (RPM)", 50),      # X/Y mode only
-    ("y_mm_per_turn", "Y mm per turn", 30),      # X/Y mode only
+# G-code limits come from the machine config ([printer] and each stepper, in mm as in
+# Klipper). The panel shows them: name, label, and whether it's a Y row.
+GCODE_LIMITS = [
+    ("max_velocity", "Max speed", False),
+    ("max_accel", "Max acceleration (path)", False),
+    ("rotation_distance", "mm per turn", False),
+    ("y_max_velocity", "Y max speed", True),
+    ("y_rotation_distance", "Y mm per turn", True),
 ]
-Y_GCODE_SETTINGS = ("y_max_rpm", "y_mm_per_turn")
-X_LABELS = {"max_rpm": "X max speed (RPM)", "mm_per_turn": "X mm per turn",
-            "max_rpm_s": "Max acceleration (RPM/s, both)"}
+X_LABELS = {"max_velocity": "X max speed", "rotation_distance": "X mm per turn"}
 MAX_LINE = 90      # older firmware's limit for a command is just over this
+# USB vendor IDs: the Raspberry Pi Pico, then the USB-serial chips of ESP32 dev boards
+# (Silicon Labs CP210x, WCH CH340, FTDI) and Espressif's own USB.
+PICO_USB_ID = 0x2E8A
+BOARD_USB_IDS = {PICO_USB_ID, 0x10C4, 0x1A86, 0x0403, 0x303A}
+# G-code run by the board (firmware that reports its board): `g LINE` commands.
+BOARD_LINE = 253      # a command can be 255 characters
+BOARD_LINE_ROOM = 128  # the board takes a line only with this many moves free (gcode_runner.hpp)
+BOARD_IN_FLIGHT = 16  # lines sent before their replies come
 MAX_XY_LINE = 200  # X/Y firmware takes up to 255
 RPM_SETTINGS = {"speed": "µsteps/s", "accel": "µsteps/s²", "start": "µsteps/s"}
 
@@ -137,9 +143,15 @@ def config_lines(text):
 class Link:
     """Serial connection. A thread reads lines; everything else is UI-thread only."""
 
-    def __init__(self, port):
-        # exclusive: refuse to share the port with another program
-        self.serial = serial.Serial(port, 115200, timeout=0.1, write_timeout=1, exclusive=True)
+    def __init__(self, port, pico=True):
+        # exclusive: refuse to share the port with another program. The Pico only talks
+        # once DTR is on. On an ESP32 dev board DTR and RTS drive reset and boot mode, so
+        # they stay off, or opening the port could reset it.
+        self.serial = serial.Serial(None, 115200, timeout=0.1, write_timeout=1, exclusive=True)
+        self.serial.port = port
+        if not pico:
+            self.serial.dtr = self.serial.rts = False
+        self.serial.open()
         self.incoming = queue.Queue()
         self.pending = deque()  # (command, callback, time sent), in reply order
         self.synced = False
@@ -149,7 +161,14 @@ class Link:
         # Another program may have left a half-typed command on the Pico, and a
         # plain newline would run it. An over-long line is always rejected, and
         # its error reply marks where our own replies begin.
+        self.resynced = False
         self.serial.write(b"#" * 300 + b"\n")  # the firmware takes up to 255
+
+    def resync(self):
+        """Once, if no reply came: a board that was starting up may have missed it."""
+        if not self.synced and not self.resynced and time.monotonic() - self.opened > 1.0:
+            self.resynced = True
+            self.serial.write(b"#" * 300 + b"\n")
 
     def _read(self):
         buffer = b""
@@ -174,7 +193,8 @@ class Link:
 
     def timed_out(self):
         since = self.pending[0][2] if self.pending else None if self.synced else self.opened
-        return since is not None and time.monotonic() - since > REPLY_TIMEOUT
+        limit = REPLY_TIMEOUT if self.synced else REPLY_TIMEOUT + 1.0  # see resync()
+        return since is not None and time.monotonic() - since > limit
 
     def close(self):
         self.closing = True
@@ -197,6 +217,9 @@ class GcodeRun:
         self.ended = False       # "join end" has been sent
         self.free = 0            # room in the Pico's queue when it last replied
         self.unanswered = 0      # moves it hasn't replied about since
+        # Run by the board: lines go to it, and it parses them.
+        self.board = False
+        self.lines, self.next, self.outstanding, self.room = [], 0, 0, 0
         self.timer = None        # for a pause
 
     def next_line(self):
@@ -216,7 +239,7 @@ class GcodeRun:
 
 
 class ConfigEditor:
-    """A window to edit the machine config, check it and save it on the Pico."""
+    """A window to edit the machine config, check it and save it on the board."""
 
     def __init__(self, app):
         self.app = app
@@ -257,7 +280,7 @@ class ConfigEditor:
         buttons = ttk.Frame(frame)
         buttons.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(8, 0))
         self.check_button = ttk.Button(buttons, text="Check", command=self.check)
-        self.save_button = ttk.Button(buttons, text="Save to Pico", command=self.save)
+        self.save_button = ttk.Button(buttons, text="Save to board", command=self.save)
         self.try_button = ttk.Button(buttons, text="Use without saving", command=self.use)
         self.revert_button = ttk.Button(buttons, text="Revert", command=self.revert)
         self.close_button = ttk.Button(buttons, text="Close", command=self.close)
@@ -304,7 +327,7 @@ class ConfigEditor:
         text = self.get_text()
         try:
             config_lines(text)
-            new = machine.parse(text, "config")
+            new = machine.parse(text, "config", self.app.board)
         except machine.ConfigError as error:
             self.result.configure(text=str(error), foreground="#b3261e")
             return None
@@ -321,18 +344,18 @@ class ConfigEditor:
     def _saved(self, reply):
         self.saving = False
         if reply.get("type") == "params":
-            self.result.configure(text="Saved on the Pico, and in use.", foreground="")
+            self.result.configure(text="Saved on the board, and in use.", foreground="")
         else:
             self.result.configure(text=f"Not saved: {reply.get('message')}", foreground="#b3261e")
         self.refresh()
 
     def use(self):
         if self.check() and self.app.try_config(self.get_text()):
-            self.result.configure(text="In use, but not saved: a reset goes back to the Pico's "
+            self.result.configure(text="In use, but not saved: a reset goes back to the board's "
                                        "saved config.", foreground="")
 
     def revert(self):
-        """Back to the Pico's saved config, or to the one in use if there isn't one."""
+        """Back to the board's saved config, or to the one in use if there isn't one."""
         saved = self.app.pico_config
         self.set_text(saved if saved else self.app.machine_text)
 
@@ -348,7 +371,7 @@ class ConfigEditor:
         elif not ready:
             hint = "Stop the motor and turn the driver off to change the config."
         else:
-            hint = ("Save to Pico keeps it on the board, also after a reset. Use without saving "
+            hint = ("Save to board keeps it there, also after a reset. Use without saving "
                     "tries it until the next reset.")
         self.hint.configure(text=hint)
 
@@ -371,23 +394,17 @@ class App:
         self.vars = {name: tk.StringVar() for name, *_ in SETTINGS}
         self.early_log = []  # messages from before the log exists
         self.config_arg = config_path  # --config: use this file, not the Pico's config
+        # The board's name from params: its pin rules, and whether it runs G-code itself.
+        # Before connecting, the last one seen.
+        last_board = self._load_config().get("board")
+        self.board = last_board if last_board in machine.BOARDS else "pico2"
+        self.board_gcode = False
         self.pico_config = None  # the Pico's saved text, "" if none, False if it can't save one
         self.editor = None       # a ConfigEditor while its window is open
         self.machine_path, self.machine, self.machine_text, self.machine_source = \
             self._load_machine(config_path)
         saved = self._load_config().get("gcode")
         saved = saved if isinstance(saved, dict) else {}
-        try:  # older settings were in mm/s and mm/s²
-            if "max_rpm" not in saved:
-                saved["max_rpm"] = saved["max_speed"] * 60 / saved["mm_per_turn"]
-                saved["max_rpm_s"] = saved["max_accel"] * 60 / saved["mm_per_turn"]
-        except (KeyError, TypeError, ZeroDivisionError):
-            pass
-        self.gcode_vars = {}
-        for name, _label, default in GCODE_SETTINGS:
-            value = saved.get(name)
-            good = type(value) in (int, float) and math.isfinite(value) and value > 0
-            self.gcode_vars[name] = tk.StringVar(value=f"{value if good else default:.10g}")
         self.cores = tk.StringVar(value="2" if saved.get("cores") == 2 else "1")
         self.x_only = tk.BooleanVar(value=False)
         self.test_run = tk.BooleanVar(value=False)
@@ -447,7 +464,7 @@ class App:
         text = saved.get("machine_text")
         if not path and saved.get("machine_source") in ("pico", "edited") and isinstance(text, str):
             try:
-                return None, machine.parse(text, "the last config"), text, saved["machine_source"]
+                return None, machine.parse(text, "the last config", self.board), text, saved["machine_source"]
             except machine.ConfigError as error:
                 self.early_log.append(str(error))
         candidates = [Path(path)] if path else []
@@ -461,7 +478,7 @@ class App:
         candidates.append(machine.CONFIG_DIR / "a4988.cfg")
         for candidate in candidates:
             try:
-                return candidate, machine.load(candidate), candidate.read_text(), "file"
+                return candidate, machine.load(candidate, self.board), candidate.read_text(), "file"
             except (machine.ConfigError, OSError) as error:
                 self.early_log.append(str(error))
         fallback = machine.Stepper("x", "a4988", 200, 4, step=machine.Pin(3), dir=machine.Pin(4),
@@ -474,8 +491,8 @@ class App:
         if self.machine_source == "edited":
             return "Edited, not saved"
         if self.link and self.pico_config == self.machine_text:
-            return "Saved on the Pico"
-        return "From the Pico (last read)"
+            return "Saved on the board"
+        return "From the board (last read)"
 
     def can_change_machine(self):
         """Wiring and switches should only change while stopped with the driver off."""
@@ -492,12 +509,8 @@ class App:
         else:
             config.pop("machine", None)
         config["machine_source"], config["machine_text"] = self.machine_source, self.machine_text
-        try:
-            limits = self.read_limits()
-            config["gcode"] = {**{name: limits[name] for name, *_ in GCODE_SETTINGS},
-                               "cores": int(self.cores.get())}
-        except ValueError:
-            pass  # keep the last good ones
+        config["gcode"] = {"cores": int(self.cores.get())}
+        config["board"] = self.board
         try:
             CONFIG.parent.mkdir(parents=True, exist_ok=True)
             CONFIG.write_text(json.dumps(config) + "\n")
@@ -511,7 +524,7 @@ class App:
             return False
         path = Path(path)
         try:
-            new, text = machine.load(path), path.read_text()
+            new, text = machine.load(path, self.board), path.read_text()
         except (machine.ConfigError, OSError) as error:
             self.log(str(error))
             return False
@@ -522,12 +535,12 @@ class App:
         """Uses an edited config without saving it on the Pico. True if it did."""
         if not self.can_change_machine():
             return False
-        self._set_machine(machine.parse(text, "config"), text, "edited")
+        self._set_machine(machine.parse(text, "config", self.board), text, "edited")
         return True
 
     def save_to_pico(self, text, done=None):
         """Saves a checked config on the Pico, which also starts using it. done(reply)."""
-        new = machine.parse(text, "config")
+        new = machine.parse(text, "config", self.board)
         lines = config_lines(text)
         if not self.can_change_machine() or self.pico_config is False:
             return False
@@ -539,7 +552,7 @@ class App:
             if reply.get("type") == "params":
                 self.pico_config = text
                 self._set_machine(new, text, "pico", send=False)
-                self.log("Saved on the Pico. It uses this config from now on, also after a reset.")
+                self.log("Saved on the board. It uses this config from now on, also after a reset.")
             if done:
                 done(reply)
 
@@ -553,7 +566,7 @@ class App:
         if send:
             self.send(new.command())
         axes = f"X: {new.x.describe()}." + (f" Y: {new.y.describe()}." if new.y else "")
-        name = path.name if path else "saved on the Pico" if source == "pico" else "edited"
+        name = path.name if path else "saved on the board" if source == "pico" else "edited"
         self.log(f"Machine ({name}). {axes} RPM and RPM/s are unchanged. Microstepping must "
                  "match the switches. Click Zero position.")
         self._show_axes()
@@ -574,9 +587,9 @@ class App:
                 widget.grid_remove()
         self.x_label.configure(text="X" if self.xy else "Motor")
         self.axis_label.configure(text="Axis" if self.xy else "")
-        for name, label, _default in GCODE_SETTINGS:
+        for name, label, y_row in GCODE_LIMITS:
             self.gcode_labels[name].configure(text=X_LABELS.get(name, label) if self.xy else label)
-            if name in Y_GCODE_SETTINGS:
+            if y_row:
                 for widget in (self.gcode_labels[name], self.gcode_boxes[name], self.gcode_rates[name]):
                     if self.xy:
                         widget.grid()
@@ -763,18 +776,17 @@ class App:
         limits = ttk.Frame(panel)
         limits.grid(row=0, sticky="ew")
         limits.columnconfigure(2, weight=1)
+        # From the machine config: change them with Edit config….
         self.gcode_rates, self.gcode_labels, self.gcode_boxes = {}, {}, {}
-        for row, (name, label, _default) in enumerate(GCODE_SETTINGS):
+        for row, (name, label, _y_row) in enumerate(GCODE_LIMITS):
             self.gcode_labels[name] = ttk.Label(limits, text=label)
             self.gcode_labels[name].grid(row=row, column=0, sticky="w", pady=2)
-            box = self.gcode_boxes[name] = ttk.Entry(limits, textvariable=self.gcode_vars[name], width=11)
-            box.grid(row=row, column=1, padx=8)
-            box.bind("<FocusOut>", lambda _event: self._save_config())
+            self.gcode_boxes[name] = ttk.Label(limits, width=12)
+            self.gcode_boxes[name].grid(row=row, column=1, padx=8, sticky="w")
             self.gcode_rates[name] = ttk.Label(limits)
             self.gcode_rates[name].grid(row=row, column=2, sticky="w")
-            self.gcode_vars[name].trace_add("write", lambda *_: self._show_gcode_limits())
         self._show_gcode_limits()
-        row = len(GCODE_SETTINGS)
+        row = len(GCODE_LIMITS)
         ttk.Label(limits, text="Pico cores to use").grid(row=row, column=0, sticky="w", pady=2)
         cores = ttk.Combobox(limits, textvariable=self.cores, values=("1", "2"),
                              state="readonly", width=10)
@@ -883,16 +895,11 @@ class App:
                 label.configure(text="")
             return
         turns = s["position"] / self.steps_per_turn
-        try:
-            mm = f"   •   X{turns * float(self.gcode_vars['mm_per_turn'].get()):,.3f} mm"
-        except ValueError:
-            mm = ""
+        mm = f"   •   X{turns * self.machine.x.rotation_distance:,.3f} mm"
         if s.get("axes") == "xy" and "position_y" in s:
             y_turns = s["position_y"] / self.y_steps_per_turn
-            try:
-                y_mm = f"   •   Y{y_turns * float(self.gcode_vars['y_mm_per_turn'].get()):,.3f} mm"
-            except ValueError:
-                y_mm = ""
+            y_mm = (f"   •   Y{y_turns * self.machine.y.rotation_distance:,.3f} mm"
+                    if self.machine.y else "")
             self.position_title.configure(text="X position (microsteps)")
             self.speed_title.configure(text="Y position (microsteps)")
             self.position.configure(text=f"{s['position']:,}")
@@ -921,14 +928,15 @@ class App:
     def connect(self):
         port = self.fixed_port
         if not port:
-            ports = [p.device for p in list_ports.comports() if p.vid == 0x2E8A]
-            if len(ports) != 1:
-                self.log(f"Found several Picos, choose one with --port: {', '.join(ports)}"
-                         if ports else "No Pico found. Plug it in, then click Connect.")
+            found = [p for p in list_ports.comports() if p.vid in BOARD_USB_IDS]
+            if len(found) != 1:
+                self.log(f"Found several boards, choose one with --port: {', '.join(p.device for p in found)}"
+                         if found else "No board found. Plug it in, then click Connect.")
                 return
-            port = ports[0]
+            port = found[0].device
+        pico = next((p.vid == PICO_USB_ID for p in list_ports.comports() if p.device == port), True)
         try:
-            self.link = Link(port)
+            self.link = Link(port, pico)
         except (OSError, serial.SerialException) as error:
             self.log(f"Can't open {port}. Close any other program using it, such as "
                      f"miniterm (Ctrl+]), then click Connect. [{error}]")
@@ -983,6 +991,8 @@ class App:
             except queue.Empty:
                 break
             self._handle(message)
+        if self.link and not self.link.synced:
+            self.link.resync()
         if self.link and self.link.timed_out():
             self.connection_lost("no reply")
         elif (self.link and self.link.synced and not self.shutdown
@@ -1008,6 +1018,11 @@ class App:
                 self.connection.configure(text=f"Connected to {self.link.serial.port}")
                 self.log("Connected")
                 self.send("params", self._load_settings, quiet=True)
+            return
+        if kind == "gcode_done":  # sent on its own, not as a reply
+            self._board_done(m)
+            if self.root_alive():
+                self._refresh()
             return
         if kind == "finished":  # sent on its own, not as a reply
             self.status = m
@@ -1047,7 +1062,23 @@ class App:
             if "machine" not in m:
                 self.log("This Pico's firmware doesn't take config files. Flash the new firmware.")
                 return
+            self._board_seen(m.get("board"))
             self.send("cfg", lambda reply: self._pico_config_read(reply, m["machine"]), quiet=True)
+
+    def _board_seen(self, board):
+        """Firmware that names its board runs G-code itself, and the board sets the pins."""
+        self.board_gcode = board is not None
+        if not board or board == self.board:
+            return
+        if board not in machine.BOARDS:
+            self.log(f"This dashboard doesn't know the board '{board}'. Pins are checked as for the {self.board}.")
+            return
+        self.board = board
+        self._save_config()
+        try:
+            machine.parse(self.machine_text, "the config", board)
+        except machine.ConfigError as error:
+            self.log(f"{error} Fix it with Edit config….")
 
     def _pico_config_read(self, reply, running):
         """Uses the config saved on the Pico. Otherwise sends ours, as a Pico without one
@@ -1059,18 +1090,18 @@ class App:
                      "one on it.")
         elif not reply["saved"]:
             self.pico_config = ""
-            self.log(f"Nothing is saved on this Pico yet. Using {self.machine_label().split(',')[0]}: "
-                     "click Edit config…, then Save to Pico to keep it there.")
+            self.log(f"Nothing is saved on this board yet. Using {self.machine_label().split(',')[0]}: "
+                     "click Edit config…, then Save to board to keep it there.")
         else:
             self.pico_config = text = reply["text"]
             try:
-                new = machine.parse(text, "the Pico's config")
+                new = machine.parse(text, "the board's config", self.board)
             except machine.ConfigError as error:
                 self.log(f"{error} Fix it with Edit config….")
                 new = None
             if new and self.config_arg:
                 self.log(f"Using {Path(self.config_arg).name} (--config), not the config saved "
-                         "on the Pico.")
+                         "on the board.")
             elif new:
                 use_ours = False
                 if text != self.machine_text or self.machine_source != "pico":
@@ -1215,62 +1246,54 @@ class App:
     # ---- G-code ----
 
     def read_limits(self):
-        """Return the G-code limits, or raise ValueError with a message. The boxes are in RPM
-        and RPM/s, and max_speed (mm/s) and max_accel (mm/s²) are worked out from them."""
-        values = {}
-        for name, label, _default in GCODE_SETTINGS:
-            try:
-                values[name] = float(self.gcode_vars[name].get())
-            except ValueError:
-                raise ValueError(f"{label}: enter a number") from None
-            if not (values[name] > 0 and math.isfinite(values[name])):
-                raise ValueError(f"{label}: must be more than 0")
-        if not 0.01 <= values["mm_per_turn"] <= 10000:
-            raise ValueError("mm per turn: must be between 0.01 and 10,000")
-        values["max_speed"] = values["max_rpm"] * values["mm_per_turn"] / 60
-        values["max_accel"] = values["max_rpm_s"] * values["mm_per_turn"] / 60
-        per_rpm = self.steps_per_turn / 60  # microsteps/s at 1 RPM
-        for name, label, most in (("max_rpm", "Max speed", gcode.PICO_MAX_SPEED),
-                                  ("max_rpm_s", "Max acceleration", gcode.PICO_MAX_ACCEL)):
-            if not 1 <= values[name] * per_rpm <= most:
-                raise ValueError(f"{label}: must be between {1 / per_rpm:,.4g} and "
-                                 f"{most / per_rpm:,.6g} at {self.machine.x.stepping}")
-        if self.xy:
-            if not 0.01 <= values["y_mm_per_turn"] <= 10000:
-                raise ValueError("Y mm per turn: must be between 0.01 and 10,000")
-            values["y_max_speed"] = values["y_max_rpm"] * values["y_mm_per_turn"] / 60
-            # One acceleration along the path, so neither axis goes over its own.
-            values["max_accel"] = min(values["max_accel"],
-                                      values["max_rpm_s"] * values["y_mm_per_turn"] / 60)
-            per_rpm = self.y_steps_per_turn / 60
-            for name, label, most in (("y_max_rpm", "Y max speed", gcode.PICO_MAX_SPEED),
-                                      ("max_rpm_s", "Max acceleration (Y)", gcode.PICO_MAX_ACCEL)):
-                if not 1 <= values[name] * per_rpm <= most:
-                    raise ValueError(f"{label}: must be between {1 / per_rpm:,.4g} and "
-                                     f"{most / per_rpm:,.6g} at {self.machine.y.stepping}")
+        """The G-code limits from the machine config, in mm, or raise ValueError with a
+        message if the Pico can't reach them."""
+        m = self.machine
+        values = dict(max_velocity=m.axis_velocity(m.x), max_accel=m.accel,
+                      rotation_distance=m.x.rotation_distance, path_speed=m.max_velocity,
+                      corner=m.square_corner_velocity)
+        values["max_speed"] = values["max_velocity"]  # mm/s for X
+        axes = [("X", m.x)]
+        if m.y:
+            values.update(y_max_velocity=m.axis_velocity(m.y), y_rotation_distance=m.y.rotation_distance)
+            values["y_max_speed"] = values["y_max_velocity"]
+            axes.append(("Y", m.y))
+        for name, stepper in axes:
+            per_mm = stepper.steps_per_mm
+            if m.axis_velocity(stepper) * per_mm < 1:
+                raise ValueError(f"{name}'s max_velocity is under 1 microstep/s. Raise it with Edit config….")
+            if m.accel * per_mm > gcode.PICO_MAX_ACCEL:
+                raise ValueError(f"max_accel is too high for {name} on the Pico: at most "
+                                 f"{gcode.PICO_MAX_ACCEL / per_mm:,.6g} mm/s² at {stepper.stepping}.")
+            if m.accel * per_mm < 1:
+                raise ValueError(f"max_accel is under 1 microstep/s² for {name}. Raise it with Edit config….")
         return values
 
     def _show_gcode_limits(self):
         try:
             limits = self.read_limits()
         except ValueError:
-            for label in self.gcode_rates.values():
+            for label in (*self.gcode_rates.values(), *self.gcode_boxes.values()):
                 label.configure(text="")
             return
-        per_turn = limits["mm_per_turn"]
-        per_rpm = self.steps_per_turn / 60
-        self.gcode_rates["max_rpm"].configure(
-            text=f"{limits['max_rpm'] * per_rpm:,.0f} µsteps/s  (F{limits['max_speed'] * 60:,.0f})")
-        self.gcode_rates["max_rpm_s"].configure(
-            text=f"{limits['max_rpm_s'] * per_rpm:,.0f} µsteps/s²")
-        self.gcode_rates["mm_per_turn"].configure(
-            text=f"{self.steps_per_turn / per_turn:,.2f} microsteps/mm")
-        if self.xy:
-            per_rpm = self.y_steps_per_turn / 60
-            self.gcode_rates["y_max_rpm"].configure(
-                text=f"{limits['y_max_rpm'] * per_rpm:,.0f} µsteps/s  (F{limits['y_max_speed'] * 60:,.0f})")
-            self.gcode_rates["y_mm_per_turn"].configure(
-                text=f"{self.y_steps_per_turn / limits['y_mm_per_turn']:,.2f} microsteps/mm")
+        m = self.machine
+        per_mm = m.x.steps_per_mm
+        fastest = min(limits["max_velocity"] * per_mm, gcode.PICO_MAX_SPEED)
+        self.gcode_boxes["max_velocity"].configure(text=f"{fastest / per_mm:,.6g} mm/s")
+        self.gcode_rates["max_velocity"].configure(
+            text=f"{fastest:,.0f} µsteps/s  (F{fastest / per_mm * 60:,.0f})")
+        self.gcode_boxes["max_accel"].configure(text=f"{limits['max_accel']:,.6g} mm/s²")
+        self.gcode_rates["max_accel"].configure(text=f"{limits['max_accel'] * per_mm:,.0f} µsteps/s²")
+        self.gcode_boxes["rotation_distance"].configure(text=f"{m.x.rotation_distance:,.6g} mm")
+        self.gcode_rates["rotation_distance"].configure(text=f"{per_mm:,.2f} microsteps/mm")
+        if m.y:
+            y_per_mm = m.y.steps_per_mm
+            fastest = min(limits["y_max_velocity"] * y_per_mm, gcode.PICO_MAX_SPEED)
+            self.gcode_boxes["y_max_velocity"].configure(text=f"{fastest / y_per_mm:,.6g} mm/s")
+            self.gcode_rates["y_max_velocity"].configure(
+                text=f"{fastest:,.0f} µsteps/s  (F{fastest / y_per_mm * 60:,.0f})")
+            self.gcode_boxes["y_rotation_distance"].configure(text=f"{m.y.rotation_distance:,.6g} mm")
+            self.gcode_rates["y_rotation_distance"].configure(text=f"{y_per_mm:,.2f} microsteps/mm")
 
     def open_gcode(self):
         path = filedialog.askopenfilename(
@@ -1303,11 +1326,11 @@ class App:
             self.gcode_result.configure(text=str(error))
             return None
         self._save_config()
-        per_mm = self.steps_per_turn / limits["mm_per_turn"]
-        y_per_mm = self.y_steps_per_turn / limits["y_mm_per_turn"]
+        per_mm = self.machine.x.steps_per_mm
+        y_per_mm = self.machine.y.steps_per_mm if self.xy else 1
         y = (y_per_mm, limits["y_max_speed"], position_y) if self.xy else None
         program = gcode.parse(self.gcode_text.get("1.0", "end-1c"), per_mm, limits["max_speed"],
-                              position, self.x_only.get(), y)
+                              position, self.x_only.get(), y, limits["path_speed"])
         if program.errors:
             shown = [f"Line {number}: {message}" for number, message in program.errors[:5]]
             if len(program.errors) > 5:
@@ -1321,7 +1344,7 @@ class App:
             return None
         weight = gcode.weight(per_mm, y_per_mm)
         seconds, top = gcode.estimate(program, limits["max_accel"] * per_mm, weight,
-                                      CORNER_MM_S * per_mm)
+                                      limits["corner"] * per_mm)
         moves = program.moves
         if y:
             distance = sum(math.hypot(m[0] / per_mm, m[1] / y_per_mm) for m in moves)
@@ -1332,8 +1355,7 @@ class App:
             distance = sum(abs(steps) for steps, _speed in moves) / per_mm
             lines = [f"{len(moves):,} moves, {distance:,.1f} mm, from {start} to "
                      f"X{program.end:,.3f}",
-                     f"About {seconds:,.1f} s, up to {top / per_mm:,.1f} mm/s "
-                     f"({top * 60 / self.steps_per_turn:,.0f} RPM)"]
+                     f"About {seconds:,.1f} s, up to {top / per_mm:,.1f} mm/s"]
         if program.slowed:
             some = ", ".join(str(n) for n in program.slowed[:8])
             more = "…" if len(program.slowed) > 8 else ""
@@ -1366,9 +1388,9 @@ class App:
                      "Stop and click Zero position if that matters.")
         program, limits = checked
         run.program = program
-        per_mm = self.steps_per_turn / limits["mm_per_turn"]
+        per_mm = self.machine.x.steps_per_mm
         run.accel = limits["max_accel"] * per_mm
-        run.weight = gcode.weight(per_mm, self.y_steps_per_turn / limits["y_mm_per_turn"])
+        run.weight = gcode.weight(per_mm, self.machine.y.steps_per_mm) if self.xy else 1.0
         try:
             settings = self.read_settings(("limit_us",))
         except ValueError as error:
@@ -1377,7 +1399,7 @@ class App:
         commands = [f"set {name} {value:.10g}" for name, value in settings.items()]
         commands.append(f"set cores {self.cores.get()}")
         if run.xy:
-            commands.append(f"set corner {CORNER_MM_S * per_mm:.10g}")
+            commands.append(f"set corner {limits['corner'] * per_mm:.10g}")
         if run.test:
             commands.insert(0, "dry on")
             self.dry_by_us = True
@@ -1391,7 +1413,10 @@ class App:
                 return
             waiting[0] -= 1
             if not waiting[0]:
-                self._start_job(run)
+                if self.board_gcode:
+                    self._start_board(run)
+                else:
+                    self._start_job(run)
 
         for command in commands:
             if not self.send(command, accepted, quiet=True):
@@ -1456,16 +1481,92 @@ class App:
         self.log(f"The Pico refused some G-code moves: {m.get('message')}. Stopping.")
         self.send("stop")
 
+    # ---- G-code run by the board: it parses each line itself ----
+
+    def _start_board(self, run):
+        if self.gcode_run is not run:
+            return
+        run.board = True
+        run.lines = [line.rstrip("\r") for line in self.gcode_text.get("1.0", "end-1c").split("\n")]
+        long = next((n for n, line in enumerate(run.lines, 1) if len(line.encode()) > BOARD_LINE), None)
+        if long:
+            self._end_gcode(run, f"Not started: line {long} is longer than {BOARD_LINE} characters")
+            return
+        run.next = run.outstanding = 0
+        run.state = "moving"
+        begin = "gcode begin xonly" if self.x_only.get() else "gcode begin"
+        self.send(begin, lambda m: self._board_started(run, m))
+
+    def _board_started(self, run, m):
+        if self.gcode_run is not run:
+            return
+        if m["type"] != "gcode":
+            self._end_gcode(run, f"Not started: {m.get('message')}")
+            return
+        run.room = m["room"]
+        self._send_board_lines(run)
+
+    def _send_board_lines(self, run):
+        """Sends lines while the board surely has room: it takes a line only with
+        BOARD_LINE_ROOM moves free, and a Cartesian line makes at most one move."""
+        if self.gcode_run is not run or run.stopping or run.ended:
+            return
+        while (run.next < len(run.lines) and run.outstanding < BOARD_IN_FLIGHT
+               and run.room - run.outstanding - 1 >= BOARD_LINE_ROOM):
+            index = run.next
+            if not self.send(f"g {run.lines[index]}", lambda m, i=index: self._board_line_answered(run, i, m),
+                             quiet=True):
+                return
+            run.next += 1
+            run.outstanding += 1
+        if run.next == len(run.lines) and not run.outstanding:
+            run.ended = True
+            self.send("gcode end", quiet=True)
+        self.gcode_progress.configure(text=f"Sent {run.next:,} of {len(run.lines):,} lines")
+
+    def _board_line_answered(self, run, index, m):
+        if self.gcode_run is not run:
+            return
+        run.outstanding -= 1
+        if m["type"] in ("gcode", "busy"):
+            run.room = m["room"]
+        if m["type"] == "busy":
+            if run.next != index + 1 or run.outstanding:  # a later line went ahead of it
+                self._fail_gcode(run, {"message": "lines went out of order"})
+                return
+            run.next = index  # send it again once there's room
+        elif m["type"] != "gcode":
+            if not run.stopping:
+                self.log(f"Line {index + 1}: {m.get('message')}")
+                self._fail_gcode(run, m)
+            return
+        self._send_board_lines(run)
+
+    def _board_done(self, m):
+        run = self.gcode_run
+        if not run or not run.board:
+            return
+        if m["result"] == "complete":
+            self._end_gcode(run, "Finished" + (" the test run" if run.test else ""))
+        else:
+            message = m.get("message") or m["result"]
+            self._end_gcode(run, "Stopped" if message == "stopped" else f"Stopped: {message}")
+
     def _gcode_room(self, m):
         run = self.gcode_run
+        if run and run.board:
+            if run.state == "moving" and "gcode_room" in m and not run.outstanding:
+                run.room = m["gcode_room"]
+                self._send_board_lines(run)
+            return
         if run and run.state == "moving" and m.get("joined") and not run.ended:
             run.free = m["free_moves"]
             self._send_moves(run)
 
     def _gcode_finished(self, m):
         run = self.gcode_run
-        if not run or run.state != "moving":
-            return
+        if not run or run.state != "moving" or run.board:
+            return  # a board run ends with gcode_done
         if m["result"] != "complete" or run.stopping or not run.ended:
             reason = {"stopped": "Stopped", "complete": "Stopped", "aborted": "Aborted",
                       "host_timeout": "Stopped: the dashboard was too slow to reply"}.get(
@@ -1561,7 +1662,7 @@ class App:
 def main():
     parser = argparse.ArgumentParser(description="Stepper dashboard")
     parser.add_argument("--port", help="serial port (default: find the Pico)")
-    parser.add_argument("--config", help="use this machine config file, not the one saved on the Pico")
+    parser.add_argument("--config", help="use this machine config file, not the one saved on the board")
     parser.add_argument("--scale", type=float, help="make the window bigger, e.g. 1.5")
     args = parser.parse_args()
     root = tk.Tk()

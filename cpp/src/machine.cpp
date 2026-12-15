@@ -4,8 +4,30 @@
 #include <cstdlib>
 #include <cstring>
 
+bool Machine::has_motion() const { return max_velocity > 0; }  // parse() checked the axes
+
+double Machine::axis_velocity(int i) const {
+    const double own = axis[i].max_velocity;
+    return own > 0 && own < max_velocity ? own : max_velocity;
+}
+
+double Machine::accel() const {
+    double a = max_accel;
+    for (const AxisConfig& c : axis) {
+        if (c.type != AxisType::None && c.max_accel > 0 && c.max_accel < a) a = c.max_accel;
+    }
+    return a;
+}
+
 namespace machine {
 namespace {
+bool parse_number(const char* text, double& out) {
+    if (!text || !*text) return false;
+    char* end;
+    out = strtod(text, &end);
+    return !*end && out > 0 && out < 1e9;
+}
+
 bool parse_pin(const char* text, int& out) {
     if (!text || !*text) return false;
     char* end;
@@ -17,6 +39,7 @@ bool parse_pin(const char* text, int& out) {
 
 // Reads one axis from words[i], moving i past it.
 const char* parse_axis(const char* const* words, int count, int& i, AxisConfig& a) {
+    char* save = nullptr;  // for strtok_r
     const auto word = [&](int k) { return i + k < count ? words[i + k] : nullptr; };
     const char* type = word(0);
     a = AxisConfig{};
@@ -40,9 +63,23 @@ const char* parse_axis(const char* const* words, int count, int& i, AxisConfig& 
     } else if (type && !strcmp(type, "uln2003")) {
         a.type = AxisType::Uln2003;
         const char* mode = word(2);
-        if (!parse_pin(word(1), a.coil) || !mode || (strcmp(mode, "half") && strcmp(mode, "full"))) {
-            return "usage: uln2003 IN1 half|full [rev]";
+        const char* pins = word(1);
+        bool ok = pins && mode && (!strcmp(mode, "half") || !strcmp(mode, "full"));
+        if (ok && strchr(pins, ',')) {  // four pins, IN1 first
+            char list[48];
+            snprintf(list, sizeof list, "%s", pins);
+            int k = 0;
+            for (char* p = strtok_r(list, ",", &save); p; p = strtok_r(nullptr, ",", &save)) {
+                if (k == 4 || !parse_pin(p, a.coils[k])) { ok = false; break; }
+                ++k;
+            }
+            ok = ok && k == 4;
+            a.coil = a.coils[0];
+        } else if (ok) {
+            ok = parse_pin(pins, a.coil);
+            for (int k = 0; k < 4; ++k) a.coils[k] = a.coil + k;
         }
+        if (!ok) return "usage: uln2003 IN1|P1,P2,P3,P4 half|full [rev]";
         a.half = !strcmp(mode, "half");
         i += 3;
     } else {
@@ -52,6 +89,17 @@ const char* parse_axis(const char* const* words, int count, int& i, AxisConfig& 
         a.rev = true;
         i += 1;
     }
+    // Motion: name and number pairs, in any order.
+    while (word(0) && word(1)) {
+        double* to = !strcmp(word(0), "steps") ? &a.steps_per_turn
+                   : !strcmp(word(0), "mm")    ? &a.rotation_distance
+                   : !strcmp(word(0), "vel")   ? &a.max_velocity
+                   : !strcmp(word(0), "acc")   ? &a.max_accel : nullptr;
+        if (!to) break;
+        if (!parse_number(word(1), *to)) return "steps, mm, vel and acc need a number above 0";
+        i += 2;
+    }
+    if ((a.steps_per_turn > 0) != (a.rotation_distance > 0)) return "steps and mm go together";
     return nullptr;
 }
 }  // namespace
@@ -69,11 +117,20 @@ AxisConfig default_uln2003(bool half) {
     AxisConfig a;
     a.type = AxisType::Uln2003;
     a.coil = 6;
+    for (int k = 0; k < 4; ++k) a.coils[k] = 6 + k;
     a.half = half;
     return a;
 }
 
-bool usable(int pin) { return (pin >= 0 && pin <= 22) || (pin >= 26 && pin <= 28); }
+bool pico_usable(int pin) { return (pin >= 0 && pin <= 22) || (pin >= 26 && pin <= 28); }
+
+namespace {
+BoardRules rules = {pico_usable, true, "pins must be GPIO 0-22 or 26-28"};
+}
+
+void set_board(const BoardRules& r) { rules = r; }
+const BoardRules& board() { return rules; }
+bool usable(int pin) { return rules.usable(pin); }
 
 int pins(const AxisConfig& a, int out[6]) {
     int n = 0;
@@ -82,7 +139,7 @@ int pins(const AxisConfig& a, int out[6]) {
         out[n++] = a.dir;
         if (a.enable >= 0) out[n++] = a.enable;
     } else if (a.type == AxisType::Uln2003) {
-        for (int k = 0; k < 4; ++k) out[n++] = a.coil + k;
+        for (int k = 0; k < 4; ++k) out[n++] = a.coils[k];
     }
     return n;
 }
@@ -93,6 +150,13 @@ const char* parse(const char* const* words, int count, Machine& out) {
     int i = 0;
     while (i < count) {
         const char* name = words[i];
+        if (!strcmp(name, "max")) {  // [printer]'s limits, last
+            if (i + 4 != count || !parse_number(words[i + 1], m.max_velocity) ||
+                !parse_number(words[i + 2], m.max_accel) || !parse_number(words[i + 3], m.corner)) {
+                return "usage: max VELOCITY ACCEL CORNER, at the end";
+            }
+            break;
+        }
         const int axis = !strcmp(name, "x") ? 0 : !strcmp(name, "y") ? 1 : -1;
         if (axis < 0) return "usage: axes x DRIVER ... [y DRIVER ...]";
         if (seen[axis]) return "each axis once";
@@ -101,6 +165,11 @@ const char* parse(const char* const* words, int count, Machine& out) {
         if (const char* error = parse_axis(words, count, i, m.axis[axis])) return error;
     }
     if (m.axis[0].type == AxisType::None) return "x needs a driver";
+    if (m.max_velocity > 0) {
+        for (const AxisConfig& a : m.axis) {
+            if (a.type != AxisType::None && !(a.steps_per_turn > 0)) return "max needs steps and mm for each axis";
+        }
+    }
     if (const char* error = check(m)) return error;
     out = m;
     return nullptr;
@@ -110,12 +179,18 @@ const char* check(const Machine& m) {
     int all[12], owner[12], n = 0;
     for (int axis = 0; axis < 2; ++axis) {
         const AxisConfig& a = m.axis[axis];
+        if (a.type == AxisType::Uln2003 && rules.coils_in_a_row) {
+            for (int k = 0; k < 4; ++k) {
+                if (a.coils[k] != a.coil + k) return "ULN2003 pins must be four in a row on this board";
+            }
+        }
         int p[6];
         const int count = pins(a, p);
         for (int k = 0; k < count; ++k) {
             if (!usable(p[k])) {
-                return a.type == AxisType::Uln2003 ? "ULN2003 pins IN1..IN1+3 must be GPIO 0-22 or 26-28"
-                                                   : "pins must be GPIO 0-22 or 26-28";
+                return a.type == AxisType::Uln2003 && rules.coils_in_a_row
+                           ? "ULN2003 pins IN1..IN1+3 must be GPIO 0-22 or 26-28"
+                           : rules.pin_error;
             }
             for (int j = 0; j < n; ++j) {
                 if (all[j] != p[k]) continue;
@@ -143,19 +218,43 @@ void format(const Machine& m, char* out, size_t size) {
     for (int axis = 0; axis < 2; ++axis) {
         const AxisConfig& a = m.axis[axis];
         if (axis == 1 && a.type == AxisType::None) break;
-        char text[48];
+        char text[64];
         add(axis ? "y" : "x");
         if (a.type == AxisType::A4988) {
             char en[16] = "-";
             if (a.enable >= 0) snprintf(en, sizeof en, "%s%d", a.enable_low ? "!" : "", a.enable);
             snprintf(text, sizeof text, "a4988 %d %d %s", a.step, a.dir, en);
         } else if (a.type == AxisType::Uln2003) {
-            snprintf(text, sizeof text, "uln2003 %d %s", a.coil, a.half ? "half" : "full");
+            bool in_a_row = true;
+            for (int k = 0; k < 4; ++k) in_a_row &= a.coils[k] == a.coil + k;
+            if (in_a_row) {
+                snprintf(text, sizeof text, "uln2003 %d %s", a.coil, a.half ? "half" : "full");
+            } else {
+                snprintf(text, sizeof text, "uln2003 %d,%d,%d,%d %s", a.coils[0], a.coils[1], a.coils[2],
+                         a.coils[3], a.half ? "half" : "full");
+            }
         } else {
             snprintf(text, sizeof text, "none");
         }
         add(text);
         if (a.rev) add("rev");
+        if (a.steps_per_turn > 0) {
+            snprintf(text, sizeof text, "steps %.10g mm %.10g", a.steps_per_turn, a.rotation_distance);
+            add(text);
+        }
+        if (a.max_velocity > 0) {
+            snprintf(text, sizeof text, "vel %.10g", a.max_velocity);
+            add(text);
+        }
+        if (a.max_accel > 0) {
+            snprintf(text, sizeof text, "acc %.10g", a.max_accel);
+            add(text);
+        }
+    }
+    if (m.max_velocity > 0) {
+        char text[96];
+        snprintf(text, sizeof text, "max %.10g %.10g %.10g", m.max_velocity, m.max_accel, m.corner);
+        add(text);
     }
 }
 }  // namespace machine

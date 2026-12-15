@@ -10,3 +10,8 @@ node_modules/
 .venv/
 .env
 .DS_Store
+
+# ESP32 (PlatformIO) build output and generated settings
+.pio/
+esp32/sdkconfig.esp32dev
+esp32/sdkconfig.esp32dev.old

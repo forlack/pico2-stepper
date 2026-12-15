@@ -6,6 +6,7 @@
 #include <cstring>
 
 #include "config.hpp"
+#include "gcode_runner.hpp"
 #include "machine.hpp"
 #include "saved_config.hpp"
 #include "hardware/clocks.h"
@@ -44,6 +45,8 @@ const char* result_name(MoveResult r) {
     return "unknown";
 }
 
+uint32_t runner_room();  // G-code on the board: room in its queue
+
 void print_status(PioBatchStepper& motor, const char* type) {
     const StepperStatus s = motor.status();
     const auto b = [](bool v) { return v ? "true" : "false"; };
@@ -52,13 +55,13 @@ void print_status(PioBatchStepper& motor, const char* type) {
            "\"emitted_steps\":%lu,\"planned_us\":%llu,\"elapsed_us\":%llu,"
            "\"queued_packets\":%lu,\"planned_packets\":%lu,\"late_steps\":%lu,\"joined\":%s,"
            "\"free_moves\":%lu,\"segments\":%lu,\"dir_pin\":%d,\"cores\":%lu,\"result\":\"%s\","
-           "\"coils\":%lu}\n",
+           "\"coils\":%lu,\"gcode_room\":%lu}\n",
            type, b(s.moving), b(s.enabled), b(s.dry_run), sign(0) * s.position, b(s.position_certain),
            s.planned_speed, (unsigned long)s.planned_steps, (unsigned long)s.emitted_steps,
            s.planned_us, s.elapsed_us, (unsigned long)s.queued_packets,
            (unsigned long)s.planned_packets, (unsigned long)s.late_steps, b(s.joined),
            (unsigned long)s.free_moves, (unsigned long)s.segments, s.dir_pin ? 1 : 0,
-           (unsigned long)s.cores, result_name(s.result), (unsigned long)s.coils);
+           (unsigned long)s.cores, result_name(s.result), (unsigned long)s.coils, (unsigned long)runner_room());
 }
 
 // The same fields as print_status where they mean the same: position is X's.
@@ -69,23 +72,23 @@ void print_xy_status(const char* type) {
            "\"position\":%lld,\"position_y\":%lld,\"position_certain\":%s,\"planned_speed\":0,"
            "\"elapsed_us\":%llu,\"queued_packets\":0,\"late_steps\":%lu,\"joined\":%s,"
            "\"free_moves\":%lu,\"segments\":%lu,\"result\":\"%s\",\"coils\":%lu,"
-           "\"coils_y\":%lu}\n",
+           "\"coils_y\":%lu,\"gcode_room\":%lu}\n",
            type, b(s.moving), b(s.enabled), b(s.dry_run), sign(0) * s.position[XyStepper::kX],
            sign(1) * s.position[XyStepper::kY], b(s.position_certain), s.elapsed_us,
            (unsigned long)s.late_steps, b(s.joined), (unsigned long)s.free_moves,
            (unsigned long)s.segments, result_name(s.result), (unsigned long)s.coils[0],
-           (unsigned long)s.coils[1]);
+           (unsigned long)s.coils[1], (unsigned long)runner_room());
 }
 
 void print_params(PioBatchStepper&) {
     const AxisConfig& x = wiring.axis[0];
     const char* name = xy.active() ? "none" : x.type == AxisType::Uln2003 ? "uln2003" : "a4988";
-    char axes[96];
+    char axes[machine::kMaxFormatted];
     machine::format(wiring, axes, sizeof axes);
     printf("{\"type\":\"params\",\"speed\":%.3f,\"accel\":%.3f,\"start\":%.3f,"
            "\"batch_us\":%lu,\"queue_us\":%lu,\"a2\":%d,\"limit_us\":%.3f,"
            "\"cores\":%lu,\"batch_steps\":%lu,\"driver\":\"%s\",\"coils\":\"%s\","
-           "\"axes\":\"%s\",\"corner\":%.3f,\"machine\":\"%s\"}\n",
+           "\"axes\":\"%s\",\"corner\":%.3f,\"machine\":\"%s\",\"board\":\"pico2\"}\n",
            params.speed, params.accel, params.start_speed,
            (unsigned long)params.batch_us, (unsigned long)queue_us,
            params.merged ? 1 : 0, params.limit_us, (unsigned long)cores,
@@ -219,10 +222,10 @@ const char* apply(PioBatchStepper& motor, const Machine& m) {
 
 // axes [x DRIVER ... [y DRIVER ...]]: what each axis is wired to (machine.hpp).
 void handle_axes(PioBatchStepper& motor) {
-    const char* words[16];
+    const char* words[machine::kMaxWords];
     int count = 0;
     while (const char* word = strtok(nullptr, " \t")) {
-        if (count == 16) {
+        if (count == machine::kMaxWords) {
             reply("too many words");
             return;
         }
@@ -307,10 +310,10 @@ void handle_cfg(PioBatchStepper& motor) {
         reply("usage: cfg | cfg begin | cfg + LINE | cfg save AXES WORDS ... | cfg clear");
         return;
     }
-    const char* words[16];
+    const char* words[machine::kMaxWords];
     int count = 0;
     while (const char* word = strtok(nullptr, " \t")) {
-        if (count == 16) {
+        if (count == machine::kMaxWords) {
             reply("too many words");
             return;
         }
@@ -319,7 +322,7 @@ void handle_cfg(PioBatchStepper& motor) {
     Machine m;
     const char* error = upload.started() ? nullptr : "send cfg begin and the lines first";
     if (!error) error = machine::parse(words, count, m);
-    char axes[96];
+    char axes[machine::kMaxFormatted];
     if (!error) {
         machine::format(m, axes, sizeof axes);
         error = saved_config::encode(axes, upload.text(), upload.length(), sector);
@@ -337,13 +340,80 @@ void load_saved(PioBatchStepper& motor) {
     if (!saved_config::decode(saved_record(), saved)) return;
     char words_text[saved_config::kMaxAxes + 1];
     strcpy(words_text, saved.axes);
-    const char* words[16];
+    const char* words[machine::kMaxWords];
     int count = 0;
-    for (char* word = strtok(words_text, " "); word && count < 16; word = strtok(nullptr, " ")) {
+    for (char* word = strtok(words_text, " "); word && count < machine::kMaxWords; word = strtok(nullptr, " ")) {
         words[count++] = word;
     }
     Machine m;
     if (!machine::parse(words, count, m)) apply(motor, m);
+}
+
+// ---- G-code on the board (motion/gcode_runner.hpp) ----
+
+// The runner's view of this board's joined moves: one motor, or X/Y mode.
+struct PicoJoined : JoinedOutput {
+    PioBatchStepper* motor = nullptr;
+    const char* begin(double accel, double corner, double y_weight) override {
+        if (xy.active()) return xy.begin_joined(accel, corner, y_weight, params.limit_us, queue_us);
+        return motor->begin_joined(accel, params.limit_us, queue_us, cores == 2);
+    }
+    const char* add(const gcode::Move* m, uint32_t count) override {
+        if (xy.active()) {
+            XyStepper::Move list[8];
+            for (uint32_t i = 0; i < count; ++i) {
+                list[i] = {{sign(0) * m[i].steps[0], sign(1) * m[i].steps[1]}, m[i].speed};
+            }
+            return xy.add_joined(list, count);
+        }
+        PioBatchStepper::JoinedMove list[16];
+        for (uint32_t i = 0; i < count; ++i) list[i] = {sign(0) * m[i].steps[0], m[i].speed};
+        return motor->add_joined(list, count);
+    }
+    const char* end() override { return xy.active() ? xy.end_joined() : motor->end_joined(); }
+    uint32_t free_moves() override {
+        return xy.active() ? xy.status().free_moves : motor->status().free_moves;
+    }
+    uint32_t max_batch() override { return xy.active() ? 8 : 16; }
+    bool moving() override { return xy.active() ? xy.status().moving : motor->status().moving; }
+    int64_t position(int axis) override {
+        if (xy.active()) return sign(axis) * xy.status().position[axis];
+        return axis ? 0 : sign(0) * motor->status().position;
+    }
+    uint64_t now_us() override { return time_us_64(); }
+};
+GcodeRunner runner;
+PicoJoined joined_output;
+uint32_t runner_room() { return runner.room(); }
+
+void reply_room(const char* error) {
+    if (!error) printf("{\"type\":\"gcode\",\"room\":%lu}\n", (unsigned long)runner.room());
+    else if (!strcmp(error, "busy")) printf("{\"type\":\"busy\",\"room\":%lu}\n", (unsigned long)runner.room());
+    else reply(error);
+}
+
+// gcode begin [xonly] | gcode end. Lines come with `g LINE` (handled in handle()).
+void handle_gcode(PioBatchStepper& motor) {
+    const char* action = strtok(nullptr, " \t");
+    const char* option = strtok(nullptr, " \t");
+    if (action && !strcmp(action, "begin") && (!option || !strcmp(option, "xonly"))) {
+        const bool ready = xy.active() ? xy.status().enabled || xy.status().dry_run
+                                       : motor.status().enabled || motor.status().dry_run;
+        joined_output.motor = &motor;
+        reply_room(ready ? runner.begin(wiring, gcode::Limits{}, joined_output, option != nullptr)
+                         : "driver disabled: send enable, or dry on");
+    } else if (action && !strcmp(action, "end") && !option) {
+        runner.end();
+        reply_room(nullptr);
+    } else {
+        reply("usage: gcode begin [xonly] | gcode end, and g LINE for each line");
+    }
+}
+
+void print_gcode_finished() {
+    const bool done = runner.state() == GcodeRunner::State::Done;
+    printf("{\"type\":\"gcode_done\",\"result\":\"%s\",\"lines\":%lu,\"message\":\"%s\"}\n",
+           done ? "complete" : "failed", (unsigned long)runner.lines(), done ? "" : runner.error());
 }
 
 // Shortcuts for the default wiring: A4988 on GP2-GP4, ULN2003 on GP6-GP9.
@@ -405,7 +475,7 @@ void handle_xy_mode(const char* cmd, const char* a) {
         }
     } else if (is("help")) {
         printf("{\"type\":\"help\",\"commands\":\"X/Y mode: status | params | set NAME VALUE | "
-               "enable | disable | dry on/off | axes ... | cfg ... | xy on half/full | xy off | join begin [ACCEL [Y_WEIGHT]] | "
+               "enable | disable | dry on/off | axes ... | cfg ... | gcode begin/end | g LINE | xy on half/full | xy off | join begin [ACCEL [Y_WEIGHT]] | "
                "join end | j DX DY SPEED ... | stop | abort | zero | bootsel\"}\n");
     } else {
         reply("not in X/Y mode: send xy off first");
@@ -458,12 +528,23 @@ void handle(PioBatchStepper& motor, char* line) {
         reply(upload.add_line(line[5] ? line + 6 : line + 5));
         return;
     }
+    // g LINE: one line of G-code, exactly as sent.
+    if (line[0] == 'g' && (line[1] == ' ' || line[1] == 0)) {
+        reply_room(runner.line(line[1] ? line + 2 : line + 1));
+        return;
+    }
     const char* cmd = strtok(line, " \t");
     if (!cmd) return;
     if (!strcmp(cmd, "cfg")) {
         handle_cfg(motor);
         return;
     }
+    if (!strcmp(cmd, "gcode")) {
+        handle_gcode(motor);
+        return;
+    }
+    // Stop and Abort end a G-code program too. Then the planner stops as usual.
+    if (!strcmp(cmd, "stop") || !strcmp(cmd, "abort")) runner.cancel();
     if (!strcmp(cmd, "j") || !strcmp(cmd, "join")) {
         handle_joined(motor, cmd[1] == 0);
         return;
@@ -578,7 +659,7 @@ void handle(PioBatchStepper& motor, char* line) {
         }
     } else if (is("help")) {
         printf("{\"type\":\"help\",\"commands\":\"status | params | set NAME VALUE | enable | "
-               "disable | dry on/off | axes ... | cfg ... | driver a4988 | driver uln2003 half/full | xy on half/full | move N | move_const N | join begin/end | j STEPS SPEED ... | bench PERIOD STEPS [fast/fastpad] | spin N [idle] | profile | stop | abort | zero | bootsel\"}\n");
+               "disable | dry on/off | axes ... | cfg ... | gcode begin/end | g LINE | driver a4988 | driver uln2003 half/full | xy on half/full | move N | move_const N | join begin/end | j STEPS SPEED ... | bench PERIOD STEPS [fast/fastpad] | spin N [idle] | profile | stop | abort | zero | bootsel\"}\n");
     } else {
         reply("unknown command: try help");
     }
@@ -616,9 +697,12 @@ int main() {
         }
         // The PC sends the moves, and the user needs it for Stop.
         if (time_us_64() - last_command > config::kHostTimeoutUs) {
+            if (runner.active()) runner.cancel();
             if (motor.joined_active()) motor.stop(MoveResult::HostTimeout);
             if (xy.joined_active()) xy.stop(MoveResult::HostTimeout);
         }
+        runner.poll();
+        if (runner.take_finished()) print_gcode_finished();
         if (motor.take_finished()) print_status(motor, "finished");
         if (xy.take_finished()) print_xy_status("finished");
     }

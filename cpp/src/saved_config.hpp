@@ -12,7 +12,7 @@
 
 namespace saved_config {
 constexpr size_t kRecordSize = 4096;  // one flash sector
-constexpr size_t kMaxAxes = 95;       // as machine::format writes them
+constexpr size_t kMaxAxes = 223;      // as machine::format writes them (kMaxFormatted - 1)
 constexpr size_t kMaxText = 3800;
 constexpr size_t kMaxLine = 240;      // `cfg + LINE` must fit in a 255 character command
 

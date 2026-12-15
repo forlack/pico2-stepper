@@ -20,7 +20,7 @@ std::string run(const std::string& line, std::string* out = nullptr) {
     const char* error = machine::parse(pointers.data(), static_cast<int>(pointers.size()), m);
     if (error) return error;
     if (out) {
-        char text[96];
+        char text[machine::kMaxFormatted];
         machine::format(m, text, sizeof text);
         *out = text;
     }
@@ -91,6 +91,37 @@ int main() {
     rejects("x uln2003 20 half", "ULN2003 pins");             // 20-23
     rejects("x uln2003 26 half", "ULN2003 pins");             // 26-29: 29 is in use
     rejects("x a4988 48 4 !2", "usage: a4988");
+
+    // ULN2003 pins as a list: the Pico needs them in a row, a timer board doesn't.
+    accepts("x uln2003 6,7,8,9 half", "x uln2003 6 half");
+    rejects("x uln2003 6,8,7,9 half", "four in a row");
+    rejects("x uln2003 6,7,8 half", "usage: uln2003");
+    machine::set_board({[](int pin) { return pin >= 4 && pin <= 33; }, false, "pins must be GPIO 4-33"});
+    accepts("x uln2003 25,26,27,14 half y a4988 32 33 -");
+    rejects("x uln2003 25,26,27,25 half", "used twice");
+    rejects("x a4988 3 4 -", "pins must be GPIO 4-33");
+    machine::set_board({machine::pico_usable, true, "pins must be GPIO 0-22 or 26-28"});
+
+    // Motion numbers for G-code on the board, and [printer]'s limits.
+    accepts("x uln2003 6 half rev steps 4096 mm 30 vel 10 y a4988 3 4 !2 steps 16384 mm 31.41592654 acc 20 max 10 20 5");
+    accepts("x a4988 3 4 !2 mm 40 steps 800", "x a4988 3 4 !2 steps 800 mm 40");
+    accepts("x a4988 3 4 !2 steps 800 mm 0.1 max 450 600 0.5");
+    rejects("x a4988 3 4 !2 steps 800", "steps and mm go together");
+    rejects("x a4988 3 4 !2 steps 0 mm 30", "above 0");
+    rejects("x a4988 3 4 !2 steps 800 mm 30 max 450 600", "usage: max");
+    rejects("x a4988 3 4 !2 steps 800 mm 30 max 450 600 5 y a4988 5 6 7", "usage: max");
+    rejects("x a4988 3 4 !2 max 450 600 5", "max needs steps and mm");
+    {
+        const char* w[] = {"x", "a4988", "3", "4", "!2", "steps", "800", "mm", "40", "vel", "50", "acc", "100",
+                           "y", "uln2003", "6", "half", "steps", "4096", "mm", "30", "acc", "50",
+                           "max", "300", "3000", "5"};
+        Machine m;
+        if (machine::parse(w, 27, m) || !m.has_motion() || m.axis_velocity(0) != 50 ||
+            m.axis_velocity(1) != 300 || m.accel() != 50 || m.axis[0].steps_per_mm() != 20) {
+            printf("FAIL motion numbers\n");
+            ++failures;
+        }
+    }
 
     if (failures) {
         printf("machine_test: %d failed\n", failures);

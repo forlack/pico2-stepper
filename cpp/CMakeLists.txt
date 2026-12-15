@@ -8,8 +8,9 @@ pico_sdk_init()
 
 add_executable(stepper src/main.cpp src/planner.cpp src/merged_packer.cpp
     src/path_planner.cpp motion/path.cpp motion/a2_packer.cpp src/pio_batch_stepper.cpp
-    src/xy_stepper.cpp src/machine.cpp src/saved_config.cpp motion/multi_axis.cpp)
-target_include_directories(stepper PRIVATE ${CMAKE_CURRENT_LIST_DIR}/motion)
+    src/xy_stepper.cpp src/machine.cpp src/saved_config.cpp motion/multi_axis.cpp
+    motion/gcode.cpp motion/gcode_runner.cpp)
+target_include_directories(stepper PRIVATE ${CMAKE_CURRENT_LIST_DIR}/motion ${CMAKE_CURRENT_LIST_DIR}/src)
 pico_generate_pio_header(stepper ${CMAKE_CURRENT_LIST_DIR}/src/stepper.pio)
 target_compile_options(stepper PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)
 target_link_libraries(stepper PRIVATE pico_stdlib pico_multicore hardware_pio hardware_dma hardware_irq hardware_sync

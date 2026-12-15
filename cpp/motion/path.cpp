@@ -438,6 +438,9 @@ bool LookAhead<N>::take(float& length, float (&d)[N]) {
 
 template class LookAhead<2>;
 template class LookAhead<4>;
+#if defined(MOTION_AXES) && MOTION_AXES != 2 && MOTION_AXES != 4
+template class LookAhead<MOTION_AXES>;  // a board built with another number of axes
+#endif
 
 void MotionSource::begin(const Move* moves, uint32_t count, uint32_t total, const MotionConfig& c) {
     look_.begin(moves, count, total, c);

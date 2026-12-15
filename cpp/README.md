@@ -86,12 +86,19 @@ so a reset never brings it up on the wrong pins.
 - Flashing new firmware keeps the saved config: it's in the last 4 KB sector of flash,
   which the firmware never uses. `cfg clear` erases it.
 
+    [printer]
+    kinematics: cartesian          # the only one built in
+    max_velocity: 10               # mm/s along the path (required)
+    max_accel: 20                  # mm/s² along the path (required)
+    square_corner_velocity: 5      # mm/s through a 90 degree corner (Klipper's default)
+
     [stepper_x]
     driver: uln2003
     # IN1-IN4: four pins in a row. Listed the other way round, the motor is reversed.
     pins: gpio6, gpio7, gpio8, gpio9
     stepping: half                 # half or full
     full_steps_per_rotation: 2048  # the default for a ULN2003
+    rotation_distance: 30          # mm moved per turn of the shaft (required)
 
     [stepper_y]
     driver: a4988
@@ -100,6 +107,9 @@ so a reset never brings it up on the wrong pins.
     enable_pin: !gpio2             # optional. ! means on when low, as the A4988 needs
     microsteps: 8                  # must match the MS1-MS3 switches
     full_steps_per_rotation: 2048  # the default for an A4988 is 200
+    rotation_distance: 30
+    max_velocity: 5                # optional: this axis's own limits, never over [printer]'s
+    max_accel: 10
 
 - Pins can be written `gpio6` or `GP6`. GPIO 23-25 and 29 are used on the Pico 2 board,
   so the choices are 0-22 and 26-28.
@@ -111,7 +121,10 @@ so a reset never brings it up on the wrong pins.
   half|full`. `rev` after an axis reverses it: the Pico flips that axis's moves and
   positions, so commands and replies keep the machine's directions.
 - Pins a new config doesn't use stay as they were: EN off, and STEP, DIR and coils low.
-- mm per turn and speeds are still set in the dashboard, not in the file.
+- Units are mm, as in Klipper. The G-code panel shows these limits; change them with Edit
+  config…. G-code moves are capped so no axis goes over its own `max_velocity` and the path
+  stays under `[printer]`'s. Acceleration is one value along the path: the smallest of
+  `[printer]`'s and each axis's. The Move panel (jogging one motor) still uses RPM.
 - On the Pico a config can be up to 3,800 bytes, with lines of up to 240 characters.
   Check reports anything longer.
 - The Pico stores the text exactly, comments included, along with the `axes` words the
@@ -240,9 +253,14 @@ gives `position` (X) and `position_y`. `axes` with only an X driver goes back to
 
 ### Dashboard
 
-    python3 dashboard.py               # --scale 1.5 makes it bigger, --config FILE skips the Pico's config
+    python3 dashboard.py               # --scale 1.5 makes it bigger, --config FILE skips the board's config
     python3 tests/dashboard_test.py    # uses a simulated Pico, with the window hidden
+    python3 tests/sim_test.py          # end to end, on a simulated ESP32 (./build.sh test builds it)
     python3 tests/config_test.py       # config files
+
+It works with the Pico or the ESP32 firmware (`../esp32`): both speak the same commands. It
+finds a Pico or an ESP32 dev board's USB serial port by itself; with several, give
+`--port`.
 
 Only one program can use the port, so exit miniterm first (Ctrl+]). Closing or
 disconnecting the dashboard stops the motor and turns the driver off. If the
@@ -266,6 +284,13 @@ the queue is. The Pico always reserves 1,024 bytes for the queue (128 batches of
 Type it in or open a file, then click **Check** and **Run**. X is the only axis, unless
 the config file has a Y stepper (X/Y mode).
 
+**The board parses the G-code itself** when its firmware reports its board in `params`
+(the current Pico and ESP32 firmware). The dashboard sends each line with `g LINE`, a few
+ahead, as a Grbl sender does with "ok", and the board plans the moves. Check still shows
+the result first, worked out on the PC by `gcode.py`, which matches the board's parser
+(`tests/gcode_cross_test.py`). With older Pico firmware the PC parses it and sends the
+moves, as before.
+
 | Code | What it does |
 |---|---|
 | `G0` / `G1 X.. F..` | Move. F is mm/min and stays set. Before any F, G0 uses max speed, but G1 needs an F |
@@ -274,16 +299,15 @@ the config file has a Y stepper (X/Y mode).
 | `G4 P500` / `G4 S0.5` | Pause, in milliseconds or seconds |
 | `G21`, `M2`, `M30` | Millimetres, and the end of the program |
 
-- **You can change max speed, max acceleration and mm per turn.** They're saved, and apply
-  to the next run. Faster moves are slowed down, and Check shows which lines. They don't
-  affect single moves.
+- **Max speed, max acceleration and mm per turn come from the machine config** (`[printer]`
+  and each stepper; see "Machine config files"). Faster moves are slowed down, and Check
+  shows which lines. They don't affect single moves.
 - Anything else is an error, and nothing runs. **X only** skips other axes, M codes and `$`
   commands, so you can try files for bigger machines.
 - Run needs the driver on. **Test run** needs it off, and the motor won't move.
 - At 30 mm per turn, `F1000` is 33 RPM and `F45000` is 1,500 RPM. Use 1/16 for short lines.
-- **X/Y mode:** X and Y each have a max speed and mm per turn. Each move is slowed so
-  neither axis goes over its own, and the acceleration is the lower of the two. Corners
-  are taken at up to 5 mm/s.
+- **X/Y mode:** each move is slowed so neither axis goes over its own max speed and the
+  path stays under `[printer]`'s. Corners are taken at up to `square_corner_velocity`.
 
 ### Terminal
 
@@ -298,10 +322,11 @@ the config file has a Y stepper (X/Y mode).
 | `move_const N` | Move at `speed` with no ramp. Can stall the motor |
 | `bench PERIOD STEPS` | Speed test, one step every PERIOD clock cycles. Needs `dry on` |
 | `join begin` / `j ...` / `join end` | Joined moves (see above) |
+| `gcode begin [xonly]` / `g LINE` / `gcode end` | G-code on the board: each `g` reply gives the `room` left; `busy` means send it again later. A `gcode_done` line reports the end |
 | `axes x DRIVER ... [y DRIVER ...]` | Drivers and pins, as the config file gives them. Driver off. `axes` alone shows them |
 | `cfg` | The saved config: `{"type":"cfg","saved":true,"axes":"...","text":"..."}`, or `"saved":false` |
 | `cfg begin` / `cfg + LINE` / `cfg save AXES WORDS` | Save a config: its lines, then the `axes` words, which it also applies. Driver off |
-| `cfg clear` | Forget the saved config. The default pins return at the next reset |
+| `cfg clear` | Forget the saved config. The Pico's default pins return at the next reset |
 | `driver a4988` / `driver uln2003 half\|full` | One motor on the default pins (shortcuts for `axes`) |
 | `xy on half\|full` / `xy off` | X/Y on the default pins (X: ULN2003, Y: A4988), or the A4988 alone |
 | `stop` | Ramp down to a stop, once the queued packets have run |

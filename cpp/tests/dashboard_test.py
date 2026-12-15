@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests the dashboard against a simulated Pico. Never opens a real port."""
 import json
+import re
 import os
 import pty
 import subprocess
@@ -17,6 +18,12 @@ import dashboard
 import machine
 
 
+def wiring(words):
+    """The pins and drivers in `axes` words, without the motion numbers."""
+    words = re.sub(r" max \S+ \S+ \S+$", "", words.removeprefix("axes "))
+    return re.sub(r" (steps|mm|vel|acc) \S+", "", words)
+
+
 class FakePico:
     def __init__(self, leftover=b"", saved=None):
         self.master, slave = pty.openpty()
@@ -26,7 +33,7 @@ class FakePico:
         self.commands, self.silent, self.reject = [], False, None
         self.params = dict(speed=800.0, accel=1600.0, start=80.0, batch_us=2000, queue_us=20000,
                            limit_us=10.0, a2=0, driver="a4988", coils="half", axes="one",
-                           machine="x a4988 3 4 !2")
+                           machine="x a4988 3 4 !2 steps 800 mm 30 max 450 600 5")  # a4988.cfg
         self.enabled = self.moving = self.never_stops = False
         self.position, self.target, self.result = 0, 0, "none"
         self.position_y, self.begin_weight = 0, None  # X/Y mode
@@ -152,7 +159,7 @@ class FakePico:
 
     def handle(self, line):
         # Older firmware took 96 characters for one motor, and config lines are new.
-        if len(line) >= 256 or (len(line) >= 96 and not self.xy and not line.startswith("cfg")):
+        if len(line) >= 256 or (len(line) >= 96 and not self.xy and not line.startswith(("cfg", "axes"))):
             return self.out(type="error", message="line too long")
         self.commands.append(line)
         if line.split()[0] == "cfg":
@@ -212,7 +219,9 @@ def new_root():
 def open_app(fake):
     root = new_root()
     app = dashboard.App(root, fake.port)
-    pump(root, lambda: app.status and app.vars["speed"].get())
+    # Connected, settings read, and the board's saved config read (so any `axes` has gone).
+    pump(root, lambda: app.status and app.vars["speed"].get() and app.pico_config is not None)
+    pump(root, lambda: not app.link.pending)
     return root, app
 
 
@@ -258,10 +267,10 @@ def test_gcode():
     assert app.run_button.instate(["disabled"])
     set_text(app, "G1 X30 F1000\nG0 X0")
     app.check_gcode()
-    assert "2 moves, 60.0 mm, from X0.000 to X0.000" in result() and "(900 RPM)" not in result()
+    assert "2 moves, 60.0 mm, from X0.000 to X0.000" in result() and "RPM" not in result()
     set_text(app, "G1 X3000 F99999")
     app.check_gcode()
-    assert "450.0 mm/s (900 RPM)" in result() and "1 moves slowed to the max speed (lines 1)" in result()
+    assert "450.0 mm/s" in result() and "1 moves slowed to the max speed (lines 1)" in result()
     for text, words in (("G0 X1\nG28", "Line 2: G28 needs"), ("G0 X0", "nothing to run"),
                         ("G28\n" * 30, "and more")):
         set_text(app, text)
@@ -269,25 +278,25 @@ def test_gcode():
     app.run_gcode()
     assert not fake.sent("join") and app.gcode_run is None
 
-    # Limits can be changed and are checked and saved. Bad ones aren't saved.
-    assert app.gcode_rates["max_rpm"].cget("text") == "12,000 µsteps/s  (F27,000)"
-    app.gcode_vars["max_rpm"].set("200")
-    assert app.gcode_rates["max_rpm"].cget("text") == "2,667 µsteps/s  (F6,000)"
+    # The limits come from the config, in mm: [printer] and each axis's own.
+    assert app.gcode_boxes["max_velocity"].cget("text") == "450 mm/s"
+    assert app.gcode_rates["max_velocity"].cget("text") == "12,000 µsteps/s  (F27,000)"
+    assert app.gcode_boxes["max_accel"].cget("text") == "600 mm/s²"
+    slow = write_config("slow.cfg", (machine.CONFIG_DIR / "a4988.cfg").read_text()
+                        .replace("max_velocity: 450", "max_velocity: 100"))
+    assert app.change_machine(slow)
+    assert app.gcode_rates["max_velocity"].cget("text") == "2,667 µsteps/s  (F6,000)"
     set_text(app, "G1 X3000 F99999")
     app.check_gcode()
     saved = json.loads(dashboard.CONFIG.read_text())
-    assert saved["gcode"] == dict(max_rpm=200, max_rpm_s=1200, mm_per_turn=30, y_max_rpm=50,
-                                  y_mm_per_turn=30, cores=1)
-    assert saved["machine"].endswith("a4988.cfg") and "100.0 mm/s (200 RPM)" in result()
-    for name, value in (("max_rpm", "0"), ("max_rpm", "nan"), ("max_rpm", "abc"),
-                        ("max_rpm", "11251"), ("max_rpm_s", "-1"), ("max_rpm_s", "150001"),
-                        ("mm_per_turn", "0"), ("mm_per_turn", "inf"), ("max_rpm_s", "")):
-        old = app.gcode_vars[name].get()
-        app.gcode_vars[name].set(value)
-        assert app.check_gcode() is None, (name, value)
-        app._save_config()
-        assert json.loads(dashboard.CONFIG.read_text()) == saved, (name, value)
-        app.gcode_vars[name].set(old)
+    assert saved["gcode"] == dict(cores=1) and saved["machine"] == str(slow)
+    assert "100.0 mm/s" in result()
+    # A limit the Pico can't reach is reported, and nothing runs.
+    fast = write_config("fast.cfg", (machine.CONFIG_DIR / "a4988.cfg").read_text()
+                        .replace("max_accel: 600", "max_accel: 900000"))
+    assert app.change_machine(fast)
+    assert app.check_gcode() is None and "max_accel is too high for X" in result(), result()
+    assert app.change_machine(slow)
 
     # More moves than fit in the Pico's queue, then a pause, then back.
     app.enable_button.invoke()
@@ -385,7 +394,7 @@ def test_gcode():
     fake = FakePico()
     fake.position = 400
     root, app = open_app(fake)
-    assert app.gcode_vars["max_rpm"].get() == "200" and app.cores.get() == "2"  # saved
+    assert app.machine.max_velocity == 100 and app.cores.get() == "2"  # saved
     set_text(app, "G91\n" + "G0 X1\n" * 300)
     app.test_run.set(True)
     app._refresh()
@@ -427,10 +436,9 @@ def test_gcode():
     app.load_gcode(path.parent / "missing.gcode")
     assert "Can't open" in app.log_box.get("1.0", "end")
     close(root, app)
-    dashboard.CONFIG.write_text('{"gcode": {"max_speed": "x", "max_accel": -1, "mm_per_turn": true, "cores": 7}}')
+    dashboard.CONFIG.write_text('{"gcode": {"max_rpm": "x", "cores": 7}}')  # older or broken
     root, app = open_app(FakePico())
-    assert [v.get() for v in app.gcode_vars.values()] == ["900", "1200", "30", "50", "30"]
-    assert app.cores.get() == "1"
+    assert app.cores.get() == "1" and app.machine_path.name == "a4988.cfg"
     close(root, app)
     dashboard.CONFIG.unlink()
 
@@ -443,9 +451,13 @@ def write_config(name, text):
 
 
 XY_CONFIG = """
+[printer]
+max_velocity: 450
+max_accel: 600
 [stepper_x]
 driver: uln2003
 pins: gpio6, gpio7, gpio8, gpio9
+rotation_distance: 30
 [stepper_y]
 driver: a4988
 step_pin: gpio3
@@ -453,6 +465,8 @@ dir_pin: gpio4
 enable_pin: !gpio2
 microsteps: 4
 full_steps_per_rotation: 2048
+rotation_distance: 30
+max_velocity: 30
 """
 
 
@@ -465,7 +479,7 @@ def test_xy():
     root, app = open_app(fake)
     assert not app.y_summary.grid_info()  # hidden with one motor
     app.change_machine(path)
-    pump(root, lambda: fake.xy and fake.params["machine"] == "x uln2003 6 half y a4988 3 4 !2")
+    pump(root, lambda: fake.xy and wiring(fake.params["machine"]) == "x uln2003 6 half y a4988 3 4 !2")
     assert app.xy and app.y_steps_per_turn == 8192 and app.steps_per_turn == 4096
     assert app.x_label.cget("text") == "X" and app.machine_name.cget("text") == "xy.cfg, not saved"
     assert app.y_summary.cget("text") == "A4988: STEP 3, DIR 4, EN !2 · 1/4 · 8,192/turn"
@@ -489,7 +503,6 @@ def test_xy():
     assert fake.position == 0 and fake.position_y == -8192
 
     # G-code: X and Y together, along the path in X microsteps.
-    app.gcode_vars["y_max_rpm"].set("60")
     pump(root, lambda: app.status.get("position_y") == -8192 and not app.status["moving"])
     set_text(app, "G1 X30 Y30 F600\nG0 X0 Y-30")
     assert app.check_gcode() and "from X0.000 Y-30.000 to X0.000 Y-30.000" in result(), result()
@@ -510,12 +523,12 @@ def test_xy():
     root, app = open_app(fake)
     pump(root, lambda: fake.xy)
     app.change_machine(machine.CONFIG_DIR / "xy-two-uln2003.cfg")
-    pump(root, lambda: fake.params["machine"] == "x uln2003 6 half y uln2003 10 half")
+    pump(root, lambda: wiring(fake.params["machine"]) == "x uln2003 6 half y uln2003 10 half")
     assert app.y_steps_per_turn == 4096
     # Editing the file and using it again sends it again.
     path.write_text(XY_CONFIG.replace("gpio6, gpio7, gpio8, gpio9", "gpio13, gpio12, gpio11, gpio10"))
     app.change_machine(path)
-    pump(root, lambda: fake.params["machine"] == "x uln2003 10 half rev y a4988 3 4 !2")
+    pump(root, lambda: wiring(fake.params["machine"]) == "x uln2003 10 half rev y a4988 3 4 !2")
     app.change_machine(machine.CONFIG_DIR / "byj-uln2003.cfg")
     pump(root, lambda: not fake.xy and fake.params["driver"] == "uln2003")
     assert not app.xy and app.x_label.cget("text") == "Motor"
@@ -531,7 +544,7 @@ def test_saved_config():
     fake = FakePico()
     root, app = open_app(fake)
     pump(root, lambda: app.pico_config == "")
-    assert "Nothing is saved on this Pico yet. Using a4988.cfg" in log()
+    assert "Nothing is saved on this board yet. Using a4988.cfg" in log()
     assert app.machine_name.cget("text") == "a4988.cfg, not saved"
 
     # The editor starts with the config in use, and checks before it saves.
@@ -547,10 +560,10 @@ def test_saved_config():
     editor.save()
     pump(root, lambda: fake.saved and app.machine_source == "pico" and not editor.saving)
     assert fake.saved == xy_text and fake.xy and not fake.sent("axes")
-    assert fake.params["machine"] == "x uln2003 6 half y a4988 3 4 !2"
+    assert wiring(fake.params["machine"]) == "x uln2003 6 half y a4988 3 4 !2"
     assert app.xy and app.steps_per_turn == 4096 and app.y_steps_per_turn == 16384
-    assert app.machine_name.cget("text") == "Saved on the Pico"
-    assert "Saved on the Pico, and in use." in editor.result.cget("text")
+    assert app.machine_name.cget("text") == "Saved on the board"
+    assert "Saved on the board, and in use." in editor.result.cget("text")
 
     # Only with the driver off.
     app.enable_button.invoke()
@@ -575,16 +588,16 @@ def test_saved_config():
     fake = FakePico(saved=xy_text)
     root, app = open_app(fake)
     pump(root, lambda: app.machine_source == "pico")
-    assert app.xy and app.machine_name.cget("text") == "Saved on the Pico" and not fake.sent("axes")
+    assert app.xy and app.machine_name.cget("text") == "Saved on the board" and not fake.sent("axes")
     close(root, app)
     # Without a connection it shows what it last read from the Pico.
-    assert app._load_machine(None)[3] == "pico" and app.machine_label() == "From the Pico (last read)"
+    assert app._load_machine(None)[3] == "pico" and app.machine_label() == "From the board (last read)"
 
     # A Pico without one gets the last config read from another, but it isn't saved there.
     fake = FakePico()
     root, app = open_app(fake)
     pump(root, lambda: fake.sent("axes"))
-    assert fake.sent("axes") == ["axes x uln2003 6 half y a4988 3 4 !2"]
+    assert [wiring(c) for c in fake.sent("axes")] == ["x uln2003 6 half y a4988 3 4 !2"]
     assert app.machine_source == "edited" and fake.saved is None
     close(root, app)
 
@@ -593,7 +606,7 @@ def test_saved_config():
     root = new_root()
     app = dashboard.App(root, fake.port, str(machine.CONFIG_DIR / "a4988.cfg"))
     pump(root, lambda: fake.sent("axes"))
-    assert fake.sent("axes") == ["axes x a4988 3 4 !2"] and "(--config)" in log()
+    assert [wiring(c) for c in fake.sent("axes")] == ["x a4988 3 4 !2"] and "(--config)" in log()
     assert app.machine_source == "file" and fake.saved == xy_text
     close(root, app)
 
@@ -826,7 +839,9 @@ def main():
     fake = FakePico()
     root, app = open_app(fake)
     assert app.machine_path.name == "byj-bipolar-a4988.cfg" and app.steps_per_turn == 16384
-    assert not fake.sent("axes")  # the Pico already has the A4988
+    # The same A4988 pins, but its steps per turn and limits are new to the Pico.
+    assert [wiring(c) for c in fake.sent("axes")] == ["x a4988 3 4 !2"]
+    assert fake.params["machine"] == app.machine.words()
     close(root, app)
 
     # Older firmware without A2: say so, and keep working.
