@@ -3,7 +3,7 @@
 **Done (2026-12-01):** Git, A2 in the motor firmware and dashboard, faster look-ahead, the
 dynamic cap, joined moves, two cores for them (an option) and **G-code in the dashboard**. Keep results and summaries short.
 
-## Paused here
+## One motor: where it stands
 
 Normal packing, A2, G-code and both core settings have run on a motor and work. The detailed
 comparisons below haven't been done yet.
@@ -27,32 +27,63 @@ From a quick web search on 2026-12-01, not a full review. **Not proven to be new
 - **First:** show that it helps on real motors (A vs A2 noise, stalls and lost steps), and
   compare it with existing firmware on the same board. It needs a license before sharing.
 
-## Wall plotter: two ULN2003s and WiFi
+## Motion controller plan (agreed 2026-12-14)
 
-A hanging wall plotter with two unipolar 28BYJ-48s on ULN2003 boards, run from 5 V and a
-battery. A config file can describe it (`config/xy-two-uln2003.cfg`), but **no two-ULN2003
-setup has run on a Pico yet**. The G-code and WiFi parts would live in a separate project
-that uses this firmware. Ideas so far, none built:
-- **Cord lengths.** The motors don't move in X and Y. Each X/Y point becomes two cord
-  lengths, after cutting lines into short pieces (about 1 mm), because a straight line
-  bends in cord lengths.
-- **WiFi, with the plot stored on the board.** Streaming live over WiFi would stall: the Pico
-  only queues about 20 ms. Suggested start: the PC parses the G-code and saves the `j ...`
-  commands (plus pauses) to a file, an ESP32 (C3, S3 or WROOM) stores it and sends it to the
-  Pico over UART as the Pico has room. Later, the Pico could parse G-code itself, as grbl
-  and Marlin do, so the ESP32 is only a WiFi file store. That needs a C++ G-code parser.
-- **Which chip does the maths.** The planner (`cpp/motion`) uses float and double. The
-  RP2350 has a float FPU and a double coprocessor (DCP). The ESP32, S3 and WROOM do float in
-  hardware and double in software, and the C3 does both in software.
-- **Power.** Estimate, not measured: about 0.5 A at 5 V for both motors holding in full step
-  plus the Pico. The motors hold the whole time, because the pen hangs on the cords.
-- **Pen lift.** A servo needs one more pin.
+This project is the motion controller: config, G-code, planner and step generation. Machines
+such as the wall plotter are separate projects that use it and add their own kinematics, UI
+and hardware. The user tests on an ESP32 when these are done; until then, test and simulate
+on the PC. Steps, in this order:
+
+1. **G-code in C++.** Port `cpp/gcode.py` to a plain C++ library (like `machine.cpp`),
+   tested on the PC and built for the Pico and the ESP32. The board then parses G-code
+   itself, so a plot can run without a PC.
+   - **mm per turn moves into the config file,** per stepper, as Klipper's
+     `rotation_distance` (mm of travel per full turn of the motor shaft). The board needs it
+     to turn mm into steps; today it's a dashboard setting.
+2. **A kinematics hook** between the parser and the planner, as in FluidNC. Cartesian X/Y is
+   built in (each axis: mm / rotation_distance × steps per turn). A machine project adds its
+   own, such as the wall plotter's cord lengths, cutting lines into short segments first.
+3. **The ESP32 build, with D** (see "Other boards" below), including unipolar coil switching
+   from the step timer. It speaks the same commands as the Pico, so the dashboard works
+   with either.
+4. **Run from a file stored on the board,** as FluidNC's `$LocalFS/Run` does. The dashboard
+   uploads it and becomes the control panel.
+5. **G-code over WiFi** (ESP32), streamed like a FluidNC sender (send a line, wait for `ok`)
+   or uploaded as a file, as the user does with FluidNC today.
+
+Plotter notes kept for that project: about 0.5 A at 5 V for both motors holding in full step
+plus the board (estimate, not measured), the motors hold the whole time, and a pen-lift
+servo needs one more pin.
+
+## FluidNC: what we learned (from its source, 2026-12-14)
+
+FluidNC is Grbl-based ESP32 CNC firmware. Read from github.com/bdring/FluidNC (main
+branch); its wiki was unreachable, so none of this is from its docs.
+- **Unipolar motors are supported:** motor type `unipolar` with `phase0_pin`..`phase3_pin`
+  (phase0 = IN1 on a ULN2003) and `half_step` (default true). Pins must be plain GPIOs. The
+  driver gives the shared step engine a "do one step" function (`isr_step_fn`) that
+  switches coils, instead of a STEP pin. It can't home. Not confirmed: which step engines
+  (`TIMED`, `RMT`, I2S, `PIO_ENGINE`) it works with, and its top step rate.
+- **WallPlotter kinematics:** `left_axis`, `right_axis`, anchor X/Y for each side and
+  `segment_length` (default 10 mm). Lines are cut into segments, and each segment end
+  becomes two cord lengths (the left motor runs reversed). No homing: the pen must be at
+  0,0 at startup. Little checking (a "KNOWN ISSUE" comment about bad axis numbers), and a
+  forum report of `steps_per_mm` having no effect went unanswered.
+- **Running without a sender:** `$SD/Run=` and `$LocalFS/Run=` (internal flash) run a stored
+  file as a job; it refuses in an alarm state. Upload with XModem (`$XR`) or the web page.
+- **Streaming:** the board parses G-code (`GCode.cpp`) and plans ahead; a sender waits for
+  `ok` after each line. That's all a sender is needed for, plus jogging and overrides.
+- **Worth copying:** kinematics as a pluggable conversion, each motor driver as a small
+  step function under one shared step engine, stored files as well as streaming, and
+  refusing to run in an alarm state. **To do better:** checking the config, and homing.
+- Not confirmed: its planner and receive buffer sizes (Grbl's planner holds 16 moves),
+  and ESP32-C3/S3 support.
 
 ## Other boards
 
 Support boards other than the Pico, for example the ESP32, which has no PIO. **Why:** WiFi.
 The Picos used here have none. (The Pico 2 W has WiFi and keeps PIO, so it is the other way to
-get it.) **For now the project stays on the RP2350 over USB.** An RP2040 board (Pico W) would
+get it.) An RP2040 board (Pico W) would
 be slow, because it has no FPU and the planner uses `double`. The planner in
 `cpp/motion/` is plain C++. The step output (PIO and DMA) is the part to replace for each board.
 For the ESP32 the plan is D, the Klipper-style method already tested on the Pico:
@@ -66,8 +97,8 @@ interval/add/count packets and a timer interrupt per step.
   version needs its own hardware timer (gptimer).
 - **Use both cores.** One core runs only D's step interrupt; USB and planning run on the
   other.
-- **Plan the config file for this.** Add board and step-method fields as well as pins, so
-  the ESP32 can reuse the same file.
+- **The config file is shared.** A `[board]` field was discussed but not decided: the
+  firmware build already fixes the board and step method.
 
 **Unipolar motors (28BYJ-48 on a ULN2003).** Use the same D timer. On each step, the interrupt
 moves to the next coil pattern instead of pulsing STEP. It uses the same half-step
