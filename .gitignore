@@ -13,5 +13,6 @@ node_modules/
 
 # ESP32 (PlatformIO) build output and generated settings
 .pio/
-esp32/sdkconfig.esp32dev
-esp32/sdkconfig.esp32dev.old
+boards/esp32/sdkconfig.esp32dev
+boards/esp32/sdkconfig.esp32dev.old
+boards/esp32/managed_components/

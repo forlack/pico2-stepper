@@ -30,7 +30,7 @@ steps, from one motor up to four simulated axes.
 ## Benchmarks
 
 All results are from a Pico 2 at 150 MHz, running from RAM. Full tables are in
-[`cpp/benchmarks/`](cpp/benchmarks).
+[`boards/pico/benchmarks/`](boards/pico/benchmarks).
 
 ### One axis: normal batching (A) vs A2, 10 µs limit
 
@@ -80,7 +80,7 @@ motor. Lower acceleration didn't.
 
 ## Tests
 
-- **PC tests** (`cd cpp && ./build.sh test`):
+- **PC tests** (`host/test.sh`):
   - **Planner:** checks every step of thousands of moves against exact step times.
   - **Joined moves:** checks the timing of every step, plus Stop.
   - **Four axes:** simulates the planner with every step checked against exact path
@@ -89,20 +89,19 @@ motor. Lower acceleration didn't.
 - **On the Pico, driver off:** `hardware_test.py`, `joined_test.py`, `gcode_hardware_test.py`
   and `compare_cores.py` run single moves, joined moves, G-code, Stop and Abort, and check
   pulse counts.
-- **Benchmarks:** `cpp/abc` (one axis: A, A2, B, C, D) and `cpp/multi` (four axes) are
+- **Benchmarks:** `boards/pico/abc` (one axis: A, A2, B, C, D) and `boards/pico/multi` (four axes) are
   separate firmware. They hold the driver off.
 
 ## Build and run
 
 Needs the Pico SDK 2.x and an ARM GCC toolchain.
 
-    cd cpp
-    ./build.sh test     # PC tests
-    ./build.sh flash    # build and flash the motor firmware
-    python3 dashboard.py
+    host/test.sh                  # PC tests
+    boards/pico/build.sh flash    # build and flash the motor firmware
+    python3 host/dashboard.py
 
 Wiring (EN = GP2, STEP = GP3, DIR = GP4), microstep switch settings and the full command
-list are in [`cpp/README.md`](cpp/README.md). Design notes are in
+list are in [`boards/pico/README.md`](boards/pico/README.md). Design notes are in
 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), and lessons learned are in
 [`docs/FINDINGS.md`](docs/FINDINGS.md).
 

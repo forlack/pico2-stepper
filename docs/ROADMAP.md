@@ -29,14 +29,14 @@ From a quick web search on 2026-12-01, not a full review. **Not proven to be new
 
 ## Motion controller plan (agreed 2026-12-14)
 
-This project is the motion controller: config, G-code, planner and step generation. Machines
-such as the wall plotter are separate projects that use it and add their own kinematics, UI
-and hardware. Steps, in this order. **Status (2026-12-15):** 1-3 are built and pass every PC
-test, including the end-to-end test on a simulated ESP32 (`cpp/tests/sim_test.py`). The
-ESP32 runs one 28BYJ-48 on real hardware (`esp32/README.md`); X/Y and the A4988 haven't run
+This project is the motion controller: config, G-code, planner and step generation.
+(Since 2026-12-15 machines live here too, under `machines/`: see "Motion platform plan".)
+Steps, in this order. **Status (2026-12-15):** 1-3 are built and pass every PC
+test, including the end-to-end test on a simulated ESP32 (`host/tests/sim_test.py`). The
+ESP32 runs one 28BYJ-48 on real hardware (`boards/esp32/README.md`); X/Y and the A4988 haven't run
 on it. The Pico's `gcode` command hasn't run on the Pico. 4 and 5 aren't started.
 
-1. **G-code in C++.** Port `cpp/gcode.py` to a plain C++ library (like `machine.cpp`),
+1. **G-code in C++.** Port `host/gcode.py` to a plain C++ library (like `machine.cpp`),
    tested on the PC and built for the Pico and the ESP32. The board then parses G-code
    itself, so a plot can run without a PC.
    - **Done:** `motion/gcode.*`, checked against `gcode.py` by `tests/gcode_cross_test.py`.
@@ -52,7 +52,7 @@ on it. The Pico's `gcode` command hasn't run on the Pico. 4 and 5 aren't started
    (`kinematics: cartesian`). A line that makes more than 128 segments is refused for now.
 3. **The ESP32 build, with D** (see "Other boards" below), including unipolar coil switching
    from the step timer. It speaks the same commands as the Pico, so the dashboard works
-   with either. **Done:** `esp32/` (PlatformIO, ESP-IDF) on `core/`; see `esp32/README.md`.
+   with either. **Done:** `boards/esp32/` (PlatformIO, ESP-IDF) on `core/`; see `boards/esp32/README.md`.
    ULN2003 pins can be any four free pins. Next: the user's test with one 28BYJ-48.
 4. **Run from a file stored on the board,** as FluidNC's `$LocalFS/Run` does. The dashboard
    uploads it and becomes the control panel.
@@ -62,6 +62,68 @@ on it. The Pico's `gcode` command hasn't run on the Pico. 4 and 5 aren't started
 Plotter notes kept for that project: about 0.5 A at 5 V for both motors holding in full step
 plus the board (estimate, not measured), the motors hold the whole time, and a pen-lift
 servo needs one more pin.
+
+## Motion platform plan (agreed 2026-12-15)
+
+The repo became `motion` (was `stepper-driver`) and grows from a controller into a small
+CNC platform: one firmware, many machines, one web app. The wall plotter is the first
+machine; a laser cutter or other machines may follow. **Status (2026-12-15):** the layout
+below exists for `core/`, `boards/`, `host/`, `config/` and `machines/wall-plotter`; `web/`
+has the linkage simulator. **Done on the PC:** wall-plotter kinematics and the pen servo
+(steps 1 and 2 of the order below): every PC test and the end-to-end test on a simulated ESP32
+pass, and the maths agree with the simulator's. On the ESP32, one cord and the pen servo work
+(the user's bench test with one 28BYJ-48); two cords at once haven't run yet.
+
+    core/          shared C++ (motion, control, machine). A new board is a new boards/ folder
+    boards/pico/   Pico 2 firmware. boards/esp32/: ESP32 firmware. The user may go ESP32-only
+    host/          Python: diagnostics, benchmarks, the test harness around sim_board
+    config/        example machine configs
+    web/lib/       shared JS: paths/ (image and text -> paths), gcode/ (paths -> G-code, tool
+                   profiles: pen, laser), kinematics/ (reach and limits), sender/ (streaming)
+    web/studio/    the app: load an image, process it, preview it on the machine, send it
+    web/sim/       the linkage simulator (five-bar, serial arm, wall plotter)
+    machines/X/    a machine is config, not firmware: X.cfg, a web profile, hardware docs
+
+Decisions:
+- **A machine is a config.** Kinematics are chosen in the config (`kinematics: wallplotter`,
+  with a `[wallplotter]` section: anchors, segment length) and built into `core/` for every
+  board, as FluidNC does. No firmware build per machine.
+- **Servos in the motion controller**, e.g. the wall plotter's pen lift (Z or M3/M5).
+- **Grbl/FluidNC-compatible streaming:** send a line, wait for `ok`; `?` gives status. One
+  sender then drives this firmware and FluidNC, and tools such as LightBurn (for a laser)
+  work. This decides how step 5 above is built. The same protocol over USB and WebSocket.
+- **Web is the product, Python is for diagnostics.** New user-facing features go in `web/`.
+  `host/` stays as the bench and test tool; it isn't ported or grown. Connections: WebSocket
+  (ESP32 WiFi, any browser) and Web Serial over USB (Chrome; Firefox 151+ on desktop since
+  May 2026). Test the web app against `sim_board` through a serial/WebSocket bridge.
+- **Reuse from other projects, don't merge them.** EggSpiralbot (`~/Programming/EggSpiralbot`)
+  stays as it is, purpose-built and tested on FluidNC; it may move to the web app later. Port
+  and improve its image processing and path planning (`plotter.html`: tracing, fills,
+  simplify, path ordering, Hershey text) and its sender (`shared/fluidnc-protocol.js`) into
+  `web/lib/`, without the egg-specific parts. The servo arm stays in the sketches repo
+  (`MicroController/sketches/servo`); its simulator was copied to `web/sim/`.
+- Build only what the wall plotter needs, but keep machine-specific code out of `web/lib/`
+  and `core/`. The test of reuse is moving the egg-bot onto the web app.
+
+Order (agreed 2026-12-15): 1. wall-plotter kinematics and 2. the pen servo in `core/` (done,
+one cord and the servo checked on the ESP32), 3. Grbl-style streaming (done: checked on the
+ESP32 with `host/grbl_send.py`, 4 KB input buffer, feed hold), 4. WiFi and WebSocket on the ESP32
+(decided 2026-12-15: credentials stored on the board in NVS, set over USB with FluidNC's
+`$Sta/SSID=` / `$Sta/Password=`, with a copy in `~/.config/motion/` outside the repo so a
+script can send them again after an erase; never in the repo. Serial and WiFi input on core 0,
+parsing, planning and stepping on core 1, as FluidNC does; built 2026-12-15, see
+`boards/esp32/README.md`, "WiFi"), 5. `web/lib/sender`
+and a first studio (load G-code, preview, send), then image processing. Proposed, not yet
+decided by the user: new features ESP32-first; the Pico keeps what it has (it got the
+kinematics, not the servo).
+Not built yet: cord tension and sag (the simulator models tension), homing, arcs.
+
+Principles (the user, 2026-12-15): don't just rebuild FluidNC. Stay compatible with Grbl
+senders, but prefer custom hooks that make it lighter, faster and easier to use
+(`$Perf`, move fingerprints, the 4 KB input buffer, `$Net`). The web UI is where to beat
+FluidNC by far, on ease of use and efficiency. Open, to weigh later: run the image
+processing on the PC, or serve the app from the ESP32 (more limited; EggSpiralbot's is
+basically static HTML).
 
 ## FluidNC: what we learned (from its source, 2026-12-14)
 
@@ -93,12 +155,12 @@ Support boards other than the Pico, for example the ESP32, which has no PIO. **W
 The Picos used here have none. (The Pico 2 W has WiFi and keeps PIO, so it is the other way to
 get it.) An RP2040 board (Pico W) would
 be slow, because it has no FPU and the planner uses `double`. The planner in
-`cpp/motion/` is plain C++. The step output (PIO and DMA) is the part to replace for each board.
+`core/motion/` is plain C++. The step output (PIO and DMA) is the part to replace for each board.
 For the ESP32 the plan is D, the Klipper-style method already tested on the Pico:
 interval/add/count packets and a timer interrupt per step.
 
 - **Move the D packer into the shared code first.** `next_int` is still in
-  `cpp/abc/motion.cpp`, not in `cpp/motion/`.
+  `boards/pico/abc/motion.cpp`, not in `core/motion/`.
 - **D has only run in the benchmark firmware.** Its packet counts and speed were measured
   there. It hasn't driven a motor or run with X/Y.
 - **The timer is Cortex-M specific.** On the Pico, D uses CYCCNT and SysTick. The ESP32
@@ -136,7 +198,7 @@ These need no Pico. CPU cycle counts do, so PC tests can show packet counts, tim
 
 ## Needs the Pico, with the driver off
 
-Follow the wiring notes in `cpp/README.md`, and keep motor power off when flashing.
+Follow the wiring notes in `boards/pico/README.md`, and keep motor power off when flashing.
 
 - Force an underrun with A2 in the motor firmware. This hasn't been tested.
 - Run `quick` after each A2 change. It needs STEP unplugged. `tools/plan_cost.py` gives

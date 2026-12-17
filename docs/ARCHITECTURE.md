@@ -1,6 +1,6 @@
 # Architecture
 
-## Motor firmware (`cpp/src`): what runs the motor today
+## Motor firmware (`boards/pico/src`): what runs the motor today
 
     USB commands -> planner -> 128-packet RAM ring -> DMA -> PIO -> STEP
 
@@ -11,7 +11,7 @@
   can cross from a ramp into constant speed and last up to 10 ms. `batch_us` isn't used.
   **Dynamic cap:** a packet is only sent to DMA and PIO when less than 5 ms of motion is
   left there. Stop rewinds to the first unsent packet and ramps down from there. It's a separate
-  version of A2 that uses doubles. Joined moves use the shared one in `cpp/motion`.
+  version of A2 that uses doubles. Joined moves use the shared one in `core/motion`.
 - `pio_batch_stepper.cpp`: an absolute-schedule 1 ms SDK timer refills the ring. DMA is
   started from an interrupt, and both have the same priority. A second PIO state machine
   counts edges on the real STEP pin.
@@ -21,7 +21,7 @@
 - Pulses are 3 us high and at least 3 us low. Speed is limited to 150,000 microsteps/s.
 - DIR changes only while PIO is idle. Moves don't join: each one ramps down at its end.
 - `main.cpp`: text commands in, one JSON object per line out. Speeds are in microsteps/s.
-  `cpp/dashboard.py` (Tkinter) converts RPM to microsteps/s.
+  `host/dashboard.py` (Tkinter) converts RPM to microsteps/s.
 - `stop` ramps down after the queued packets. `abort` stops pulses at once and leaves the
   driver on. An underrun stops the move and marks the position uncertain.
 - Moves need an enabled driver or dry run. Benchmark options only work in dry run, and
@@ -35,7 +35,7 @@
     join begin, j STEPS SPEED ..., join end
     USB -> MotionSource (look-ahead) -> SpanQueue -> A2Packer -> RAM ring -> DMA -> PIO
 
-- `cpp/motion` is **shared with the benchmark**: `path.cpp` has look-ahead and the span
+- `core/motion` is **shared with the benchmark**: `path.cpp` has look-ahead and the span
   queue, and `a2_packer.cpp` has A2 packing and `StopRamp`.
 - `src/path_planner.cpp` joins them and has no hardware code. Moves are whole microsteps. A
   move is only fixed when its steps are needed, so later moves can still join it.
@@ -61,7 +61,7 @@
 - If no command arrives for 1 second, it brakes to a stop (`host_timeout`). This includes
   while it waits for moves, but not single moves.
 
-### G-code (`cpp/gcode.py`, `cpp/dashboard.py`; on the board: see the core section)
+### G-code (`host/gcode.py`, `host/dashboard.py`; on the board: see the core section)
 
 - `gcode.py` turns text into jobs: joined moves in whole microsteps, each followed by a
   pause. It works from exact positions, so rounding never adds up. Any line it can't
@@ -99,7 +99,7 @@
   turns interrupts off for the ~50 ms erase, so it's refused unless stopped with the driver
   off. `rev` is applied in `main.cpp`: it negates that axis's moves and
   positions, so the drivers never see it.
-- It uses `MultiAxis` from `cpp/motion`, live, with two axes. Each packet carries a step
+- It uses `MultiAxis` from `core/motion`, live, with two axes. Each packet carries a step
   bit, so an idle axis gets wait packets and keeps time with the other. Both programs
   have a 7-cycle packet overhead, so one planner serves both.
 - **Axes with different microsteps per mm:** `MotionConfig::weight` scales each axis in
@@ -114,25 +114,28 @@
 
 ## The motion-controller core: shared by every board
 
-    machine config (machine.py on the PC; src/machine.* on the board: the `axes` words)
-      -> G-code: motion/gcode.* (C++ port of gcode.py, checked against it)
-      -> kinematics hook: motion/kinematics.hpp (Cartesian built in; machines add their own)
-      -> motion/gcode_runner.*: lines in, a move queue, pauses, out to a JoinedOutput
+    machine config (host/machine.py on the PC; core/machine/machine.* on the board: the `axes` words)
+      -> G-code: core/motion/gcode.* (C++ port of host/gcode.py, checked against it)
+      -> kinematics hook: core/motion/kinematics.hpp (Cartesian, or the wall plotter in
+         core/motion/wall_plotter.*, chosen by the config; lines cut into at most 126 pieces)
+      -> core/motion/gcode_runner.*: lines in, a move queue, pauses and pen changes, out to a
+         JoinedOutput. A pen change (Z, M3/M4/M5 with [pen]) ends the joined moves, waits for the
+         motors to stop, moves the servo (Platform::servo_*), then waits its move_time
       -> the board's joined-move planner -> step output
 
 | Board | Step output | Code |
 |---|---|---|
-| Pico 2 | PIO and DMA, A2 packets | `src/main.cpp`, `src/pio_batch_stepper.*`, `src/xy_stepper.*` |
-| ESP32 | D: a timer interrupt per step, playing the same `MultiAxis` packets | `core/timer_stepper.*`, `core/controller.*`, `esp32/src/main.cpp` |
-| PC simulator | The ESP32's core with a real-time "interrupt" and a pin log | `sim/sim_board.cpp` |
+| Pico 2 | PIO and DMA, A2 packets | `boards/pico/src/main.cpp`, `pio_batch_stepper.*`, `xy_stepper.*` |
+| ESP32 | D: a timer interrupt per step, playing the same `MultiAxis` packets | `core/control/timer_stepper.*`, `core/control/controller.*`, `boards/esp32/src/main.cpp` |
+| PC simulator | The ESP32's core with a real-time "interrupt" and a pin log | `host/sim/sim_board.cpp` |
 
-- **Plain C++, tested on the PC:** `motion/` (planner, packers, G-code, runner), `src/machine.*`,
-  `src/saved_config.*` and `core/`. Only `src/main.cpp`, the Pico drivers and
-  `esp32/src/main.cpp` touch hardware. `core/platform.hpp` is everything a board without
+- **Plain C++, tested on the PC:** everything in `core/`: `motion/` (planner, packers, G-code,
+  runner), `machine/` (config, saved config) and `control/`. Only `boards/pico/src/`, and
+  `boards/esp32/src/main.cpp` touch hardware. `core/control/platform.hpp` is everything a board without
   PIO provides: pins, a timer that calls back at a set time, a lock, storage and serial.
-- **One protocol.** The Pico firmware and `core/controller.*` answer the same commands, so
+- **One protocol.** The Pico firmware and `core/control/controller.*` answer the same commands, so
   the dashboard doesn't care which board it has. The Pico's command code is still its own
-  (`src/main.cpp`, with benchmarks the ESP32 lacks); `tests/sim_test.py` covers the
+  (`boards/pico/src/main.cpp`, with benchmarks the ESP32 lacks); `host/tests/sim_test.py` covers the
   ESP32's, the dashboard test's fake Pico covers what the dashboard expects. Joining the
   two command layers is a possible later step.
 - **The config says nothing about the board.** The board reports its name in `params`,
@@ -140,12 +143,17 @@
   `machine.py`, `machine::set_board`). The `axes` words carry steps per turn, mm per turn
   and the limits, so the board can run G-code without the PC knowing more.
 - **D on the ESP32:** `MultiAxis` plans joined moves and packs each axis into packets, as
-  on the Pico, but with no packet overhead and a 10 MHz clock. `poll()` keeps up to 5 ms of
-  packets in a small ring per axis; Stop can take back anything not yet there. The timer
+  on the Pico, but with no packet overhead and a 10 MHz clock. `poll()` keeps up to
+  `commit_us` (100 ms; `set commit_us`) of packets in a 256-packet ring per axis, so a slow
+  G-code parse can't run them dry; Stop and feed hold brake after it, and can take back
+  anything not yet there. The G-code runner calls `keep_fed()` (a `poll()`) about every
+  millisecond while a long line's pieces are queued, Grbl lines get 1 ms of parsing per
+  loop, and if the rings run dry anyway the runner stops with "the motors ran out of steps
+  (underrun)" instead of carrying on. The timer
   interrupt makes each step at its time (`when + period * k`), arms the next, and moves to
   the next packet. A ULN2003 step writes a coil pattern to its four pins at once.
 
-## Benchmark firmware (`cpp/abc`): separate, and the driver is always off
+## Benchmark firmware (`boards/pico/abc`): separate, and the driver is always off
 
 It runs from RAM at 150 MHz. Everything runs on core 0, except **A+ and A2+**. Those do
 look-ahead on core 0, and packing, refills and the DMA interrupt on core 1. Spans pass
@@ -168,12 +176,12 @@ between them through `SpanQueue`. It plans X/Y paths but **outputs X only**.
 | Version | Packet | Packing (`motion.cpp`) | Output |
 |---|---|---|---|
 | A | dir, count, period (2 words) | `next_linear`, ends with each phase | DMA + PIO `abc_batch` |
-| **A2** | **same as A** | **`A2Packer` in `cpp/motion`, can cover several moves** | **same as A** |
+| **A2** | **same as A** | **`A2Packer` in `core/motion`, can cover several moves** | **same as A** |
 | B | interval/add/count, 64-bit | `next_quad`, ends with each phase | TIMER1 interrupt per step |
 | C | same as B, sent as one delay per step | `next_quad` | DMA + PIO `abc_delay` |
 | D | interval/add/count, 12 bytes | `next_int`, Klipper-style | CYCCNT + SysTick interrupt per step |
 
-## Several axes (`cpp/motion/multi_axis.*`, `cpp/multi`)
+## Several axes (`core/motion/multi_axis.*`, `boards/pico/multi`)
 
 X/Y mode in the motor firmware uses this (see above).
 
@@ -186,9 +194,9 @@ X/Y mode in the motor firmware uses this (see above).
   when the path ends inside that window. Neither depends on which core does the work.
 - Stop pauses jobs and output, takes back unsent packets, and brakes every axis along the
   path from one time, just after everything already sent.
-- `cpp/multi` starts all four axes on the same cycle. If PIO has no packet to start, it
+- `boards/pico/multi` starts all four axes on the same cycle. If PIO has no packet to start, it
   raises an interrupt. Unless that axis has finished, one write stops all four.
-- `tests/multi_test.cpp` checks this on the PC, including live moves and threads.
+- `host/tests/multi_test.cpp` checks this on the PC, including live moves and threads.
 
 ### How A2 packs steps
 
@@ -227,4 +235,36 @@ One A2 packet always has **one speed**. Ramps become small speed jumps between p
 `load_times()` collects up to 1,024 step times in one direction, across moves. `reach()`
 finds how many fit with one `add`. `next_int()` narrows `add` using the steps that conflict.
 It's our own code, not a copy of Klipper's GPL code. Finding every step time is slow, but
-`add` can follow changing speeds. `cpp/abc/tools/klipper_ref/` compares it with Klipper.
+`add` can follow changing speeds. `boards/pico/abc/tools/klipper_ref/` compares it with Klipper.
+
+## Repo layout (moved from AGENTS.md, 2026-12-15)
+
+    core/          plain C++ shared by every board: motion/ (G-code, planner, packers,
+                   kinematics), control/ (command layer, step timer D), machine/ (config)
+    boards/pico/   Pico 2 firmware (PIO and DMA), plus abc/ and multi/ benchmark firmware
+    boards/esp32/  ESP32 firmware (PlatformIO, ESP-IDF)
+    host/          Python diagnostics and tests: Tkinter dashboard, gcode.py, machine.py,
+                   PC tests (test.sh), simulated board (sim/sim_board.cpp)
+    config/        Klipper-style machine configs (*.cfg)
+    web/           the user-facing app (so far the linkage simulator and its kinematics)
+    machines/      one folder per machine: its .cfg and hardware docs (wall-plotter/)
+
+- Everything in `core/` is plain C++ shared by every board. `boards/*/` is the only code that
+  touches hardware. A board added later is a new `boards/` folder on top of `core/`.
+- Dated notes, benchmark RESULTS files and old commits use the paths from before
+  2026-12-15 (`cpp/motion` = `core/motion`, `cpp/core` = `core/control`, `cpp/src` =
+  `boards/pico/src` or `core/machine`, `cpp/tests` = `host/tests`, `esp32/` = `boards/esp32/`).
+  `git log --follow` finds a file's history across the move.
+
+## Config storage and X/Y mode (moved from AGENTS.md, 2026-12-15)
+
+- Drivers, pins and limits come from a Klipper-style config (`config/*.cfg`, parsed
+  only by `host/machine.py`). The board keeps the text and the `axes` words (Pico: last flash
+  sector; ESP32: NVS) and applies them at startup. The dashboard reads it on connect and
+  edits it (Edit config…). The config has no board: the board reports it in `params`, and
+  pins are checked with its rules (`esp32-*.cfg` examples are for the ESP32). With nothing
+  saved, a reset Pico starts with the A4988 on GP2-GP4 and an ESP32 with no machine.
+  `driver ...` and `xy on|off` are Pico shortcuts for its default pins.
+- X/Y mode (`boards/pico/src/xy_stepper.*`) is on when the config has `[stepper_y]`. Each axis is an
+  A4988 or a ULN2003. Joined moves only, `j DX DY SPEED`, with speeds along the path in
+  X microsteps. Only xy-byj.cfg has run on motors.

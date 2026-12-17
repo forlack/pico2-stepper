@@ -1,0 +1,19 @@
+# 1 ms ticks, so the main loop can yield for a millisecond between refills.
+CONFIG_FREERTOS_HZ=1000
+# The serial port carries only the Grbl and JSON protocols: no logs from the app or the bootloader.
+CONFIG_LOG_DEFAULT_LEVEL_NONE=y
+CONFIG_BOOTLOADER_LOG_LEVEL_NONE=y
+# The step loop runs on core 1 and never lets its idle task run while moving.
+CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1=n
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
+# The chip (ESP32-D0WD-V3) is rated for 240 MHz; ESP-IDF defaults to 160. Parsing is faster.
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+# WiFi and its WebSocket (net.cpp). The network stack stays on core 0, with the I/O task;
+# core 1 only plans and steps.
+CONFIG_HTTPD_WS_SUPPORT=y
+CONFIG_HTTPD_WS_POST_HANDSHAKE_CB_SUPPORT=y
+CONFIG_LWIP_TCPIP_TASK_AFFINITY_CPU0=y
+CONFIG_ESP_WIFI_TASK_PINNED_TO_CORE_0=y
+CONFIG_LWIP_MAX_SOCKETS=16
+# The app with WiFi is about 890 KB, close to the default 1 MB app partition.
+CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y

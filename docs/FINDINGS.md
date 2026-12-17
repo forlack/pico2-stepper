@@ -68,7 +68,7 @@ chip, distance, acceleration and repeat runs.
 
 ## Current benchmark results (10 us, from RAM, core 0, X only)
 
-Full tables are in `cpp/benchmarks/RESULTS_A2.md`.
+Full tables are in `boards/pico/benchmarks/RESULTS_A2.md`.
 
 - A2 used the least CPU on every quick job except G-code (0.57%, A was 0.52%). Examples for
   A / A2 / D: 0.1 mm lines 3.74 / 2.71 / 5.06%, reversals 3.23 / 2.29 / 2.43%.
@@ -81,6 +81,40 @@ Full tables are in `cpp/benchmarks/RESULTS_A2.md`.
 - With a pre-filled queue, B reached 2.46M steps/s (61 cycles per step) and D 6.52M (23).
   **This is not a fair comparison** with Klipper's published 4.17M (36 ticks at 150 MHz).
   Klipper steps on both edges, flips the pin itself and has its own scheduler.
+
+## ESP32 G-code speed (2026-12-15)
+
+`host/tests/bench_esp32_gcode.py` on the ESP32 (ESP32-D0WD-V3) over Grbl, wall-plotter
+config: the spiral (155 short lines) and five 230 mm lines, then `$Perf`. Each stage adds
+to the one before. "Queued" is the least motion left in a step ring at a refill: the margin
+before an underrun.
+
+| Stage | Spiral parse | Long lines parse | Slowest long line | Least queued | One line: parse only / no-move G1 |
+|---|---|---|---|---|---|
+| Before: double, 160 MHz, 5 ms rings, 2 mm pieces | 195 ms | 72 ms | 14.5 ms | 0.9 ms | 345 / 573 us |
+| 240 MHz | 172 ms | 52 ms | 10.5 ms | 1.0 ms | 298 / 517 us |
+| No strtod or printf per line | 77 ms | 44 ms | 8.7 ms | 2.4 ms | 48 / 166 us |
+| 100 ms in the step rings | 76 ms | 44 ms | 8.7 ms | 97 ms | same |
+| 5 mm pieces | 62 ms | 19 ms | 3.8 ms | 97 ms | same |
+| Single precision | 23 ms | 7.4 ms | 1.4 ms | 97 ms | 41 / 64 us |
+
+- Every run ended exactly at 0,0 in the same time (65.3 s, 88.7 s). From the parser stage
+  on, every move matched gcode.py's to the bit (`moves_hash`).
+- Before, parsing ran in the main loop ahead of the 5 ms step rings: 60 waiting lines (or
+  one 230 mm line, 12.5 ms) ran them dry. The stepper stopped, and the runner carried on as
+  if the moves were made: the drawing started from the wrong place (the first move lost),
+  or stalled. The simulator never showed it (the PC parses in microseconds).
+- The C library was the biggest single cost: `strtod` and `snprintf("%g")` (big-number
+  arithmetic on software doubles) took about 300 us of a 345 us line. 240 MHz barely
+  helped those. Grbl and FluidNC also read numbers with their own code.
+- The spiral's slowest line (2.6 ms) is the 2 ms wait while the motors switch on, before
+  anything moves; with them on it is 0.84 ms.
+- Float: cords are within 0.23 um of double maths and points back within 2.2 um on walls up
+  to 2 m (a microstep of cord is 15 um). A float program position drifted 0.1 mm over
+  300,000 G91 moves of 0.0001 mm, so positions stay double.
+- FluidNC for comparison (source read 2026-12-15): parsing, planning and step preparation
+  share core 1 (input and WiFi on core 0), floats, about 12 segments of up to ~10 ms in its
+  step buffer, 240 MHz, wall-plotter segments 10 mm.
 
 ## Lessons
 
@@ -154,3 +188,16 @@ Full tables are in `cpp/benchmarks/RESULTS_A2.md`.
   real code (commit `e6c3e65f`). 10 us hasn't been compared. B, C and D are **not Klipper**.
 - Pressure advance and input shaping add small speed changes, so A2 may need more packets
   and D may do better. **Untested.**
+
+## Benchmark result files (moved from AGENTS.md, 2026-12-15)
+
+| File | What's in it |
+|---|---|
+| `boards/pico/benchmarks/RESULTS_A2_MOTOR.md` | Old motor A2 results. **Its CPU results are unreliable** (ran from flash) |
+| `boards/pico/benchmarks/RESULTS_MULTI.md` | **Four axes on the Pico**: one core, fixed or dynamic |
+| `boards/pico/benchmarks/RESULTS_CORES.md` | **G-code dashboard, and one core or two** |
+| `boards/pico/benchmarks/RESULTS_JOINED.md` | **Joined moves on the Pico**: timing, CPU, Stop, tests |
+| `boards/pico/benchmarks/RESULTS_A2_LOOKAHEAD.md` | **Latest A vs A2**, one and two cores, and the dynamic cap |
+| `boards/pico/benchmarks/RESULTS_A2_TWO_CORES.md` | Earlier A vs A2 (slower look-ahead, 3 ms cap) |
+| `boards/pico/benchmarks/RESULTS_A2.md` | Earlier results with D (10 ms cap, one core) |
+| `boards/pico/benchmarks/RESULTS_ABC.md`, `RESULTS.md` | Earlier results. Read the cautions in FINDINGS first |

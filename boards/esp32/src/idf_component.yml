@@ -1,0 +1,3 @@
+## mDNS, so the board answers to motion.local (ESP-IDF 5 moved it to the component registry).
+dependencies:
+  espressif/mdns: "^1.4"
