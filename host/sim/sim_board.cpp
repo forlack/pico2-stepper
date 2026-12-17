@@ -131,7 +131,7 @@ int main(int argc, char** argv) {
 
     esp32_pins::use_rules();
     SimPlatform platform(fd, log, storage);
-    gcode::Limits limits;
+    motion::Limits limits;
     limits.max_speed = 40000;  // the ESP32's, a step interrupt every 25 us at most
     limits.max_path_speed = 60000;
     static Controller controller(platform, limits);

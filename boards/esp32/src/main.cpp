@@ -192,7 +192,7 @@ void run(void*) {
     // The timer's interrupt goes to the core that sets it up: this one.
     platform.init();
     esp32_pins::use_rules();
-    gcode::Limits limits;
+    motion::Limits limits;
     limits.max_speed = 40000;  // a step interrupt every 25 us at most, per axis
     limits.max_path_speed = 60000;
     static Controller c(platform, limits);

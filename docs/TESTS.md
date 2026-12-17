@@ -62,8 +62,7 @@ All four streaming variants ran back-to-back in a single firmware build on the s
 |---|---|---|
 | `host/test.sh` (machine, gcode_runner, kinematics, number, gcode_cross, kinematics_js, saved_config, planner, path, multi) | PC | PASS |
 | `host/tests/protocol_test.py` (`hello`, `pen <us>`, `cord` jog, Cartesian `jog`, C1 stream + exact `steps_hash`, CRC32 reject, `hold`/`resume`, `0x18` cancel, push `telemetry`, `wifi` JSON) | `sim_board` | PASS |
-| `host/tests/sim_test.py` (dashboard + simulated ESP32 + C1 binary streaming + saved config + wall plotter + pen) | `sim_board` | PASS |
-| `host/tests/dashboard_test.py` (Pico dashboard regression) | Fake Pico | PASS |
+| `host/tests/sim_test.py` (cleaned dashboard + G-code-parser-free `sim_board` + C1 binary streaming + NVS config + wall plotter + pen) | `sim_board` | PASS |
 | `boards/pico/build.sh` | Pico 2 (RP2350) | PASS |
-| `cd boards/esp32 && pio run` | ESP32-WROOM-32 | PASS (`165,976 B` DRAM, `893,443 B` flash) |
-| Live WiFi end-to-end (`ws://motion.local/ws`: `hello`, `wifi`, NVS `cfg save`, `pen 1350`, `cord ±5 mm`, `jog Y-15`, `jog 0 0 abs`, `host/send.py 02-square.gcode`) | Real ESP32 (`c8:f0:9e:f2:8b:d4`) | PASS (`25.14 s`, `172 B` wire, `xy=[0,0]`, `late_steps=0`, min heap `47,328 B`) |
+| `cd boards/esp32 && pio run` (zero G-code parser) | ESP32-WROOM-32 | PASS (`165,528 B` DRAM, `883,071 B` flash) |
+| Live WiFi end-to-end (`ws://motion.local/ws`: `hello`, `wifi`, NVS `cfg save`, `pen 1350`, `cord ±5 mm`, `jog Y-15`, `jog 0 0 abs`, `02-square.gcode`, `01-pen.gcode`, `gcode begin` rejected) | Real ESP32 (`c8:f0:9e:f2:8b:d4`) | PASS (`02-square`: `25.14 s`, `172 B`; `01-pen`: `8.06 s`, `364 B`, min heap `48,168 B`) |

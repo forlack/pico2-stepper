@@ -5,10 +5,10 @@ The native protocol spoken by the ESP32 firmware (`core/control/protocol.*`, `co
 - **WiFi WebSocket:** `ws://motion.local/ws` (or `ws://<ip>/ws`) — RFC 6455 text frames (JSON commands) and binary frames (C1 motion batches).
 - **USB Serial:** UART0 at 115200 baud (same unified byte stream; no mode switching).
 
-Grbl 1.1 and raw TCP port 23 were retired on 2026-12-17 after A/B benchmarking on the real ESP32
-(see `docs/TESTS.md` and `docs/decisions/0001-motion-protocol-v1.md`). All legacy Pico dashboard
-JSON commands remain supported alongside the native v1 commands so `host/dashboard.py` works with
-both Pico and ESP32.
+Grbl 1.1, raw TCP port 23, and on-board ASCII G-code parsing were retired on 2026-12-17
+(see `docs/TESTS.md` and `docs/decisions/0001-motion-protocol-v1.md`). The ESP32 compiles
+`core/motion/motion_runner.*` (pure C1 Binary Cartesian → on-board kinematics) with zero
+ASCII G-code parser. G-code import, checking, and any console live in the host/Web Studio.
 
 ---
 

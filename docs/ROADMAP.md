@@ -130,12 +130,15 @@ kinematics, not the servo).
 Not built yet: cord tension and sag in firmware (the JS simulator models tension), homing, arcs,
 and running stored jobs from flash (`$LocalFS/Run`).
 
-Principles (the user, 2026-12-15): don't just rebuild FluidNC. Stay compatible with Grbl
-senders, but prefer custom hooks that make it lighter, faster and easier to use
-(`$Perf`, move fingerprints, the 4 KB input buffer, `$Net`). The web UI is where to beat
-FluidNC by far, on ease of use and efficiency. Open, to weigh later: run the image
-processing on the PC, or serve the app from the ESP32 (more limited; EggSpiralbot's is
-basically static HTML).
+Principles (the user, 2026-12-15, updated 2026-12-17): don't rebuild FluidNC. Own the protocol
+(`Motion Protocol v1`: JSON control/telemetry + C1 Binary Cartesian frames) and beat FluidNC by
+far on the web UI's ease of use and efficiency. **Decided 2026-12-17:**
+- **No ASCII G-code parser on the ESP32** (`core/motion/motion_runner.*` takes only C1 binary
+  ops, keeping kinematics & calibration on-board; G-code import, simulation and any console run
+  in the host/Web Studio, as in Klipper).
+- **No Web UI hosted on the ESP32.** Web Studio lives purely on the host (served over plain
+  `http://localhost` or LAN HTTP so browsers allow both `ws://motion.local/ws` and Web Serial),
+  leaving ESP32 flash and ~52 KB free heap dedicated to motion, WiFi, and future stored C1 jobs.
 
 ## FluidNC: what we learned (from its source, 2026-12-14)
 

@@ -20,14 +20,11 @@ import machine
 import motion_link as ml
 
 # Drivers, pins and microstepping come from a machine config (machine.py, config/). The
-# Pico keeps one in flash (`cfg`): the dashboard reads it on connect, and its editor saves it.
-# Settings saved before config files: which example matches them.
-OLD_DRIVERS = {"a4988": "a4988.cfg", "uln2003": "byj-uln2003.cfg",
-               "byj_a4988": "byj-bipolar-a4988.cfg"}
+# board keeps one in NVS (`cfg`): the dashboard reads it on connect, and its editor saves it.
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "stepper-dashboard.json"
 MAX_MOVE = 1_000_000_000
 POLL_MS = 150
-RUN_POLL_MS = 30     # faster while G-code runs, to keep the Pico's move queue full
+RUN_POLL_MS = 30
 REPLY_TIMEOUT = 2.0
 BRAKE_TIMEOUT = 5.0  # on exit: abort if a normal stop takes longer than this
 
@@ -39,9 +36,6 @@ SETTINGS = [
     ("start", "Start/end speed (RPM)", 1, 5000, 1),
     ("limit_us", "Timing limit (µs)", 1, 25, 1),
 ]
-# Always A2 packing, with 20 ms planned ahead. Stop takes back what hasn't been sent, so a
-# longer queue hardly changes how soon it brakes. Normal packing is still in the firmware.
-FIXED_SETTINGS = {"a2": 1, "queue_us": 20000}
 # G-code limits come from the machine config ([printer] and each stepper, in mm as in
 # Klipper). The panel shows them: name, label, and whether it's a Y row.
 GCODE_LIMITS = [
@@ -52,78 +46,13 @@ GCODE_LIMITS = [
     ("y_rotation_distance", "Y mm per turn", True),
 ]
 X_LABELS = {"max_velocity": "X max speed", "rotation_distance": "X mm per turn"}
-MAX_LINE = 90      # older firmware's limit for a command is just over this
-# USB vendor IDs: the Raspberry Pi Pico, then the USB-serial chips of ESP32 dev boards
-# (Silicon Labs CP210x, WCH CH340, FTDI) and Espressif's own USB.
 PICO_USB_ID = 0x2E8A
 BOARD_USB_IDS = {PICO_USB_ID, 0x10C4, 0x1A86, 0x0403, 0x303A}
-# G-code run by the board (firmware that reports its board): `g LINE` commands.
-BOARD_LINE = 253      # a command can be 255 characters
-BOARD_LINE_ROOM = 128  # the board takes a line only with this many moves free (gcode_runner.hpp)
-BOARD_IN_FLIGHT = 16  # lines sent before their replies come
-BOARD_MAX_SEGMENTS = 126  # pieces a wall plotter's line is cut into at most (gcode_runner.hpp)
-MAX_XY_LINE = 200  # X/Y firmware takes up to 255
+BOARD_MAX_SEGMENTS = 126  # pieces a wall plotter's line is cut into at most (motion_runner.hpp)
 RPM_SETTINGS = {"speed": "µsteps/s", "accel": "µsteps/s²", "start": "µsteps/s"}
 
-# These match the firmware (pio_batch_stepper.hpp).
-BATCH_BYTES = 8     # two 32-bit words
-RING_BATCHES = 128  # this memory is always reserved, whatever the move
-MIN_QUEUED = 4
-# What Stop needs to take packets back. Always reserved too.
-REWIND_A2 = 40 * RING_BATCHES
-REWIND_JOINED = 112 * RING_BATCHES
-A2_MAX_BATCH = 0.010  # seconds
 
-
-def estimate_move(steps, values):
-    """Estimate (batches, seconds, batches queued at full speed) for a ramped move.
-
-    A batch lasts about batch_us, but always holds at least one whole step. The
-    queue is refilled as the move runs, so its size does not depend on distance. Ramps can briefly queue more.
-    """
-    a2 = values["a2"] == 1
-    batch = A2_MAX_BATCH if a2 else int(values["batch_us"]) / 1e6
-    accel = values["accel"]
-    start = min(values["start"], values["speed"])
-    # Short moves turn around before reaching full speed.
-    peak = min(values["speed"], math.sqrt(start * start + accel * steps))
-    ramp_steps = (peak * peak - start * start) / (2 * accel)
-    cruise_steps = max(0.0, steps - 2 * ramp_steps)
-    seconds = 2 * (peak - start) / accel + cruise_steps / peak
-
-    if a2:
-        # A batch has one speed, so on a ramp it lasts until the steps are off by the
-        # limit (or half a step gap). This is accurate to about 10%.
-        slices = 200
-        ramp_batches = 0.0
-        for i in range(slices):
-            speed = start + (i + 0.5) * (peak - start) / slices
-            error = min(values["limit_us"] / 1e6, 0.5 / speed)
-            length = min(batch, math.sqrt(8 * error * speed / accel))
-            ramp_batches += min(speed, 1 / length) * (peak - start) / slices / accel
-    else:
-        # Below this speed, rounding leaves one step in each batch.
-        single = min(peak, max(start, 1.5 / batch))
-        ramp_batches = ((single * single - start * start) / (2 * accel)
-                        + (peak - single) / accel / batch)
-    cruise_size = max(1, math.floor(peak * batch + 0.5))
-    batches = math.ceil(2 * ramp_batches + cruise_steps / cruise_size - 1e-9)
-    batches = min(steps, max(1, batches))
-
-    batch_seconds = cruise_size / peak  # at full speed
-    queued = max(MIN_QUEUED, math.ceil(int(values["queue_us"]) / 1e6 / batch_seconds - 1e-9))
-    return batches, seconds, min(queued, RING_BATCHES, batches)
-
-
-def format_bytes(count):
-    for unit in ("bytes", "KB", "MB"):
-        if count < 1024:
-            return f"{count:,.0f} {unit}" if unit == "bytes" else f"{count:,.1f} {unit}"
-        count /= 1024
-    return f"{count:,.1f} GB"
-
-
-# The Pico keeps the config's text: one `cfg + LINE` command per line (firmware saved_config.hpp).
+# The board keeps the config's text: one `cfg + LINE` command per line (saved_config.hpp).
 PICO_CONFIG_LINE = 240
 PICO_CONFIG_TEXT = 3800
 
@@ -231,40 +160,16 @@ class Link:
 
 
 class GcodeRun:
-    """A running program. Stop, Abort, errors and disconnects all end it."""
+    """A running C1 binary stream job. Stop, Abort, errors and disconnects all end it."""
 
-    def __init__(self, program, accel, test, xy=False):
-        self.program, self.accel, self.test, self.xy = program, accel, test, xy
-        self.weight = 1.0        # X/Y: X microsteps per Y microstep
-        self.state = "settings"  # then "moving" and "pausing", for each job
-        self.stopping = False    # once true, never send another move
-        self.job = 0
-        self.sent = 0            # moves in this job
-        self.ended = False       # "join end" has been sent
-        self.free = 0            # room in the Pico's queue when it last replied
-        self.unanswered = 0      # moves it hasn't replied about since
-        # Run by the board: lines go to it, and it parses them (or C1 binary batches on ESP32).
-        self.board = False
-        self.c1 = False
+    def __init__(self, test, xy=False):
+        self.test, self.xy = test, xy
+        self.state = "settings"  # then "moving"
+        self.stopping = False    # once true, never send another batch
+        self.ended = False       # final batch sent
         self.batches, self.c1_total_ops, self.c1_acked_ops = [], 0, 0
         self.in_flight = {}
-        self.lines, self.next, self.outstanding, self.room = [], 0, 0, 0
-        self.timer = None        # for a pause
-
-    def next_line(self):
-        """The next moves as one command, or None. Never more than the Pico has room for."""
-        moves = self.program.jobs[self.job].moves
-        line, count = "j", 0
-        while (self.sent + count < len(moves) and count < (8 if self.xy else 16)
-               and count < self.free - self.unanswered):
-            *steps, speed = moves[self.sent + count]
-            more = f"{line} {' '.join(map(str, steps))} {speed:.7g}"
-            if len(more) > (MAX_XY_LINE if self.xy else MAX_LINE):
-                break
-            line, count = more, count + 1
-        self.sent += count
-        self.unanswered += count
-        return (line, count) if count else None
+        self.next, self.room = 0, 0
 
 
 class ConfigEditor:
@@ -427,16 +332,11 @@ class App:
         # The board's name from params: its pin rules, and whether it runs G-code itself.
         # Before connecting, the last one seen.
         last_board = self._load_config().get("board")
-        self.board = last_board if last_board in machine.BOARDS else "pico2"
-        self.board_gcode = False
-        self.pico_config = None  # the Pico's saved text, "" if none, False if it can't save one
+        self.board = last_board if last_board in machine.BOARDS else "esp32"
+        self.pico_config = None  # the board's saved text, "" if none, False if it can't save one
         self.editor = None       # a ConfigEditor while its window is open
         self.machine_path, self.machine, self.machine_text, self.machine_source = \
             self._load_machine(config_path)
-        saved = self._load_config().get("gcode")
-        saved = saved if isinstance(saved, dict) else {}
-        self.cores = tk.StringVar(value="2" if saved.get("cores") == 2 else "1")
-        self.x_only = tk.BooleanVar(value=False)
         self.test_run = tk.BooleanVar(value=False)
         self.move_axis = tk.StringVar(value="X")
         self.target_var = tk.StringVar(value=port or "")
@@ -503,11 +403,7 @@ class App:
         candidates = [Path(path)] if path else []
         if isinstance(saved.get("machine"), str):
             candidates.append(Path(saved["machine"]))
-        elif saved.get("driver") in OLD_DRIVERS:  # from before config files
-            name = "xy-byj.cfg" if saved.get("y_driver") else OLD_DRIVERS[saved["driver"]]
-            candidates.append(machine.CONFIG_DIR / name)
-            self.early_log.append(f"Drivers and pins now come from a config file: using {name}. "
-                                  "Check its microsteps against the switches.")
+        candidates.append(machine.CONFIG_DIR / "esp32-byj-uln2003.cfg")
         candidates.append(machine.CONFIG_DIR / "a4988.cfg")
         for candidate in candidates:
             try:
@@ -542,7 +438,6 @@ class App:
         else:
             config.pop("machine", None)
         config["machine_source"], config["machine_text"] = self.machine_source, self.machine_text
-        config["gcode"] = {"cores": int(self.cores.get())}
         config["board"] = self.board
         try:
             CONFIG.parent.mkdir(parents=True, exist_ok=True)
@@ -628,9 +523,7 @@ class App:
                         widget.grid()
                     else:
                         widget.grid_remove()
-        self.gcode_panel.configure(text="G-code (X and Y)" if self.xy else "G-code (X axis)")
-        self.x_only_box.configure(text=("X/Y only: skip other axes, M codes and $ commands" if self.xy
-                                        else "X only: skip other axes, M codes and $ commands"))
+        self.gcode_panel.configure(text="G-code → C1 Stream (X and Y)" if self.xy else "G-code → C1 Stream (X axis)")
 
     def _steps_per_turn_changed(self, old):
         # RPM and turns stay as they are. Only a distance in microsteps must change.
@@ -660,7 +553,7 @@ class App:
     # ---- layout ----
 
     def _build(self):
-        self.root.title("Stepper dashboard")
+        self.root.title("Motion dashboard")
         style = ttk.Style()
         style.theme_use("clam")
         style.configure("TButton", padding=6)
@@ -852,12 +745,6 @@ class App:
             self.gcode_rates[name] = ttk.Label(limits)
             self.gcode_rates[name].grid(row=row, column=2, sticky="w")
         self._show_gcode_limits()
-        row = len(GCODE_LIMITS)
-        ttk.Label(limits, text="Pico cores to use").grid(row=row, column=0, sticky="w", pady=2)
-        cores = ttk.Combobox(limits, textvariable=self.cores, values=("1", "2"),
-                             state="readonly", width=10)
-        cores.grid(row=row, column=1, padx=8)
-        cores.bind("<<ComboboxSelected>>", lambda _event: self._save_config())
 
         editor = ttk.Frame(panel)
         editor.grid(row=1, sticky="nsew", pady=8)
@@ -872,24 +759,21 @@ class App:
         self.gcode_text.insert("1.0", "; One turn there and back, starting from X0\n"
                                       "G1 X30 F1000\nG4 P500\nG1 X0\n")
 
-        self.x_only_box = ttk.Checkbutton(panel, text="X only: skip other axes, M codes and $ commands",
-                                          variable=self.x_only, takefocus=False)
-        self.x_only_box.grid(row=2, sticky="w")
-        ttk.Checkbutton(panel, text="Test run: send pulses with the driver off (the motor "
-                        "won't move)", variable=self.test_run, takefocus=False,
-                        command=self._refresh).grid(row=3, sticky="w")
+        ttk.Checkbutton(panel, text="Test run: dry run with driver off (motors won't move)",
+                        variable=self.test_run, takefocus=False,
+                        command=self._refresh).grid(row=2, sticky="w")
         row = ttk.Frame(panel)
-        row.grid(row=4, sticky="ew", pady=8)
+        row.grid(row=3, sticky="ew", pady=8)
         row.columnconfigure((0, 1, 2), weight=1, uniform="gcode")
-        self.run_button = button(row, "Run", self.run_gcode)
+        self.run_button = button(row, "Run (C1)", self.run_gcode)
         for column, widget in enumerate((button(row, "Open file…", self.open_gcode),
                                          button(row, "Check", self.check_gcode),
                                          self.run_button)):
             widget.grid(row=0, column=column, sticky="ew", padx=2)
         self.gcode_result = ttk.Label(panel, justify="left", wraplength=420)
-        self.gcode_result.grid(row=5, sticky="w")
+        self.gcode_result.grid(row=4, sticky="w")
         self.gcode_progress = ttk.Label(panel, justify="left", wraplength=420)
-        self.gcode_progress.grid(row=6, sticky="w")
+        self.gcode_progress.grid(row=5, sticky="w")
 
     def log(self, text):
         self.log_box.configure(state="normal")
@@ -917,15 +801,16 @@ class App:
         try:
             values, steps = self.read_inputs(1)
         except ValueError:
-            self.estimate.configure(text="Estimate: check the settings and distance\n\n\n")
+            self.estimate.configure(text="Estimate: check the settings and distance")
             return
-        batches, seconds, queued = estimate_move(steps, values)
-        self.estimate.configure(text=(
-            f"Estimate: about {batches:,} batches, {seconds:,.2f} s\n"
-            f"Queue memory at full speed: about {format_bytes(queued * BATCH_BYTES)} ({queued} batches)\n"
-            f"Total sent through the queue: about {format_bytes(batches * BATCH_BYTES)}\n"
-            f"Always reserved so Stop can undo: {format_bytes(REWIND_A2)} (single moves), "
-            f"{format_bytes(REWIND_JOINED)} (G-code)"))
+        speed = values["speed"]
+        accel = values["accel"]
+        start = min(values["start"], speed)
+        peak = min(speed, math.sqrt(start * start + accel * steps))
+        ramp = (peak * peak - start * start) / (2 * accel)
+        cruise = max(0.0, steps - 2 * ramp)
+        seconds = 2 * (peak - start) / accel + cruise / peak
+        self.estimate.configure(text=f"Estimate: {steps:,} microsteps, about {seconds:,.2f} s")
 
     def _refresh(self):
         s = self.status
@@ -1000,10 +885,7 @@ class App:
             self.turns.configure(text=f"{turns:,.3f} turns{mm}")
             self.speed.configure(text=f"{self.from_pico('speed', s['planned_speed']):,.1f}")
             self.step_rate.configure(text=f"{s['planned_speed']:,.0f} microsteps/s")
-            used = s["queued_packets"]
-            self.queue_label.configure(text=(
-                f"Queue now: {used} of {RING_BATCHES} batches   •   {used * BATCH_BYTES:,} of "
-                f"{RING_BATCHES * BATCH_BYTES:,} bytes"))
+            self.queue_label.configure(text=f"Queue room: {s.get('gcode_room', 0)}   •   Late steps: {s['late_steps']:,}")
         driver = "ON" if s["enabled"] else "off (dry run)" if s["dry"] else "off"
         motion = "moving" if s["moving"] else f"idle (last move: {s['result']})"
         certain = "" if s["position_certain"] else "   •   position uncertain"
@@ -1120,7 +1002,7 @@ class App:
             if self.root_alive():
                 self._refresh()
             return
-        if kind in ("gcode_done", "stream_done"):  # sent on its own, not as a reply
+        if kind == "stream_done":  # sent on its own, not as a reply
             self._board_done(m)
             if self.root_alive():
                 self._refresh()
@@ -1133,13 +1015,12 @@ class App:
             else:
                 self.log(f"Move {m['result']}: {m['emitted_steps']:,} of {m['planned_steps']:,} "
                          f"planned steps in {m['elapsed_us'] / 1e6:.3f} s")
-            self._gcode_finished(m)
         elif self.link.pending:
             command, callback, _sent = self.link.pending.popleft()
             if kind == "status":
                 self.status = m
                 self._gcode_room(m)
-            elif kind == "error" and not command.startswith("j "):  # _moves_answered logs those
+            elif kind == "error":
                 self.log(f"'{command}' failed: {m['message']}")
             if callback:
                 callback(m)
@@ -1154,25 +1035,20 @@ class App:
 
     def _load_settings(self, m):
         if m["type"] == "params":
-            if "a2" not in m:
-                self.log("This Pico has older firmware without A2, so moves won't start. "
-                         "Flash the new firmware.")
-                return
             for name, *_ in SETTINGS:
-                self.vars[name].set(f"{round(self.from_pico(name, m[name]), 3):.10g}")
+                if name in m:
+                    self.vars[name].set(f"{round(self.from_pico(name, m[name]), 3):.10g}")
             if "machine" not in m:
-                self.log("This Pico's firmware doesn't take config files. Flash the new firmware.")
+                self.log("This firmware doesn't support machine configs. Flash Motion Protocol v1.")
                 return
             self._board_seen(m.get("board"))
             self.send("cfg", lambda reply: self._pico_config_read(reply, m["machine"]), quiet=True)
 
     def _board_seen(self, board):
-        """Firmware that names its board runs G-code itself, and the board sets the pins."""
-        self.board_gcode = board is not None
         if not board or board == self.board:
             return
         if board not in machine.BOARDS:
-            self.log(f"This dashboard doesn't know the board '{board}'. Pins are checked as for the {self.board}.")
+            self.log(f"This dashboard doesn't know the board '{board}'. Pins are checked as for {self.board}.")
             return
         self.board = board
         self._save_config()
@@ -1267,7 +1143,7 @@ class App:
             if name in RPM_SETTINGS and not self.xy:  # X/Y jogs clamp for their own axis
                 value = self.to_pico(name, self._clamp_jog(name, self.from_pico(name, value)))
             values[name] = value
-        return {**values, **FIXED_SETTINGS}
+        return values
 
     def read_inputs(self, direction):
         """Return (settings, signed microsteps), or raise ValueError with a message."""
@@ -1320,51 +1196,24 @@ class App:
         self._refresh()
 
     def _start_xy_move(self, direction):
-        """One axis as a joined move. Speeds are along the path in X microsteps, one Y
-        microstep counting as `weight`, as for G-code, so the board can check the config."""
+        """Move one axis in X/Y mode via native `cord L R SPEED` (respects config limits)."""
         axis = self.move_axis.get()
-        per_rpm = self.axis_steps_per_turn(axis) / 60
-        weight = gcode.weight(self.machine.x.steps_per_mm, self.machine.y.steps_per_mm)
-        scale = weight if axis == "Y" else 1.0
+        stepper = self.machine.y if axis == "Y" else self.machine.x
         try:
             _values, steps = self.read_inputs(direction)
-            limit = self.read_settings(("limit_us",))["limit_us"]
-            rpm, rpm_s = float(self.vars["speed"].get()), float(self.vars["accel"].get())
-            speed, accel = rpm * per_rpm, rpm_s * per_rpm
-            if not 1 <= speed <= 150000 or not 1 <= accel <= 2000000:
-                raise ValueError(f"{axis}: speed must be 1-150,000 microsteps/s and acceleration "
-                                 "1-2,000,000 microsteps/s²")
+            rpm = float(self.vars["speed"].get())
             self.clamped = []
-            rpm, rpm_s = self._clamp_jog("speed", rpm, axis), self._clamp_jog("accel", rpm_s, axis)
-            speed, accel = rpm * per_rpm * scale, rpm_s * per_rpm * scale
+            rpm = self._clamp_jog("speed", rpm, axis)
             for note in self.clamped:
                 self.log(note)
-            if abs(steps) > 8_000_000:
-                raise ValueError("Distance: at most 8,000,000 microsteps in X/Y mode")
         except ValueError as error:
             self.log(str(error))
             return
-        move = f"{steps} 0" if axis == "X" else f"0 {steps}"
+        mm = steps / stepper.steps_per_mm
+        speed_mm_s = max(0.01, rpm * stepper.rotation_distance / 60.0)
+        l_mm, r_mm = (mm, 0.0) if axis == "X" else (0.0, mm)
         token = self.move_token = object()
-        commands = [(f"set limit_us {limit:.10g}", "params"), (f"set queue_us {FIXED_SETTINGS['queue_us']}", "params"),
-                    (f"join begin {accel:.10g} {weight:.10g}", "joined"), (f"j {move} {speed:.10g}", "joined"),
-                    ("join end", "joined")]
-
-        def next_command(reply=None, at=0):
-            if self.move_token is not token:
-                return
-            if reply is not None and reply["type"] != commands[at - 1][1]:
-                self.move_token = None
-                self.log("Move cancelled: the Pico refused it")
-                if at > 3:  # moves were started
-                    self.send("stop")
-                return
-            if at == len(commands):
-                self._move_answered(token)
-                return
-            self.send(commands[at][0], lambda r: next_command(r, at + 1), quiet=True)
-
-        next_command()
+        self.send(f"cord {l_mm:.6g} {r_mm:.6g} {speed_mm_s:.6g}", lambda _r: self._move_answered(token))
         self._refresh()
 
     def _move_answered(self, token):
@@ -1501,7 +1350,7 @@ class App:
         kinematics = gcode.WallPlotter(wall.left, wall.right, wall.segment) if wall and self.xy else None
         pen_down = bool(self.status) and self.status.get("pen") == "down"
         program = gcode.parse(self.gcode_text.get("1.0", "end-1c"), per_mm, limits["max_speed"],
-                              position, self.x_only.get(), y, limits["path_speed"], kinematics=kinematics,
+                              position, False, y, limits["path_speed"], kinematics=kinematics,
                               max_segments=BOARD_MAX_SEGMENTS if kinematics else None,
                               pen=self.machine.pen is not None, pen_down=pen_down)
         if program.errors:
@@ -1545,7 +1394,7 @@ class App:
         if not self.run_button.instate(["!disabled"]) or self.gcode_run:
             return
         # The position shown may be old, e.g. just after Zero position, so ask for it.
-        run = self.gcode_run = GcodeRun(None, None, self.test_run.get(), self.xy)
+        run = self.gcode_run = GcodeRun(self.test_run.get(), self.xy)
         if self.send("status", lambda m: self._prepare_gcode(run, m), quiet=True):
             self._refresh()
 
@@ -1559,22 +1408,14 @@ class App:
         if not run.test and not m["position_certain"]:
             self.log("The position is uncertain, so X0 may not be where you expect. "
                      "Stop and click Zero position if that matters.")
-        program, limits = checked
-        if not self.board_gcode and (self.machine.wall or any(job.pen for job in program.jobs)):
-            self._end_gcode(run, "Not started: a wall plotter or a pen needs a board that runs G-code "
-                                 "itself. Update its firmware.")
-            return
-        run.program = program
+        _program, limits = checked
         per_mm = self.machine.x.steps_per_mm
-        run.accel = limits["max_accel"] * per_mm
-        run.weight = gcode.weight(per_mm, self.machine.y.steps_per_mm) if self.xy else 1.0
         try:
-            settings = self.read_settings(("limit_us",))
+            limit_us = self.read_settings(("limit_us",))["limit_us"]
         except ValueError as error:
             self._end_gcode(run, f"Not started: {error}")
             return
-        commands = [f"set {name} {value:.10g}" for name, value in settings.items()]
-        commands.append(f"set cores {self.cores.get()}")
+        commands = [f"set limit_us {limit_us:.10g}"]
         if run.xy:
             commands.append(f"set corner {limits['corner'] * per_mm:.10g}")
         if run.test:
@@ -1586,118 +1427,44 @@ class App:
             if self.gcode_run is not run:
                 return
             if reply["type"] == "error":
-                self._end_gcode(run, "Not started: the Pico refused a setting")
+                self._end_gcode(run, f"Not started: {reply.get('message')}")
                 return
             waiting[0] -= 1
             if not waiting[0]:
-                if self.board_gcode:
-                    self._start_board(run)
-                else:
-                    self._start_job(run)
+                self._start_c1(run)
 
         for command in commands:
             if not self.send(command, accepted, quiet=True):
                 return
 
-    def _start_job(self, run):
-        if self.gcode_run is not run:
-            return
-        run.timer = None
-        if run.job >= len(run.program.jobs):
-            self._end_gcode(run, "Finished" + (" the test run" if run.test else ""))
-            return
-        run.sent = run.free = run.unanswered = 0
-        run.ended = False
-        if not run.program.jobs[run.job].moves:  # only a pause
-            self._pause_gcode(run)
-            return
-        run.state = "moving"
-        weight = f" {run.weight:.10g}" if run.xy else ""
-        self.send(f"join begin {run.accel:.10g}{weight}", lambda m: self._job_started(run, m))
-
-    def _job_started(self, run, m):
-        if self.gcode_run is not run:
-            return
-        if m["type"] != "joined":
-            self._end_gcode(run, f"Stopped: {m.get('message')}")
-            return
-        run.free = m["free_moves"]
-        self._send_moves(run)
-
-    def _send_moves(self, run):
-        if self.gcode_run is not run or run.stopping or run.state != "moving" or run.ended:
-            return
-        while True:
-            more = run.next_line()
-            if not more:
-                break
-            line, count = more
-            if not self.send(line, lambda m, n=count: self._moves_answered(run, n, m), quiet=True):
-                return
-        if run.sent == len(run.program.jobs[run.job].moves):
-            run.ended = True
-            self.send("join end", lambda m: self._job_ended(run, m), quiet=True)
-        self._show_progress(run)
-
-    def _moves_answered(self, run, count, m):
-        if self.gcode_run is not run:
-            return
-        run.unanswered -= count
-        if m["type"] == "joined":
-            run.free = m["free_moves"]
-            self._send_moves(run)
-        elif not run.stopping:
-            self._fail_gcode(run, m)
-
-    def _job_ended(self, run, m):
-        if self.gcode_run is run and m["type"] != "joined" and not run.stopping:
-            self._fail_gcode(run, m)
-
     def _fail_gcode(self, run, m):
         run.stopping = True
-        self.log(f"The Pico refused some G-code moves: {m.get('message')}. Stopping.")
+        self.log(f"Stream error: {m.get('message')}. Stopping.")
         self.send("stop")
 
-    # ---- G-code run by the board: it parses each line itself ----
+    # ---- Motion Protocol v1: compile G-code on host -> stream C1 Binary Cartesian batches ----
 
-    def _start_board(self, run):
+    def _start_c1(self, run):
         if self.gcode_run is not run:
             return
-        run.board = True
         text = self.gcode_text.get("1.0", "end-1c")
-        if self.board == "esp32" and not self.x_only.get():
-            # Motion Protocol v1: compile to C1 Binary Cartesian batches (CRC32 + credit ACKs).
-            xy = tuple(self.status.get("xy", (0.0, 0.0))) if self.status else (0.0, 0.0)
-            pen_down = bool(self.status and self.status.get("pen") == "down")
-            try:
-                ops = ml.gcode_to_c1_ops(text, start_xy=xy, start_pen_down=pen_down)
-            except ValueError as err:
-                self._end_gcode(run, f"Not started: {err}")
-                return
-            run.c1 = True
-            run.batches = ml.batch_c1_ops(ops)
-            run.c1_total_ops = len(ops)
-            run.c1_acked_ops = 0
-            run.in_flight = {}
-            run.next = 0
-            run.state = "moving"
-            if not run.batches:
-                self._end_gcode(run, "Finished" + (" the test run" if run.test else ""))
-                return
-            self.send("stream begin", lambda m: self._c1_started(run, m))
+        xy = tuple(self.status.get("xy", (0.0, 0.0))) if self.status else (0.0, 0.0)
+        pen_down = bool(self.status and self.status.get("pen") == "down")
+        try:
+            ops = ml.gcode_to_c1_ops(text, start_xy=xy, start_pen_down=pen_down)
+        except ValueError as err:
+            self._end_gcode(run, f"Not started: {err}")
             return
-        run.lines = [line.rstrip("\r") for line in text.split("\n")]
-        # The board ends the program at M2 or M30 and refuses lines after it, as G-code ignores them.
-        if run.program.end_line:
-            run.lines = run.lines[:run.program.end_line]
-        long = next((n for n, line in enumerate(run.lines, 1) if len(line.encode()) > BOARD_LINE), None)
-        if long:
-            self._end_gcode(run, f"Not started: line {long} is longer than {BOARD_LINE} characters")
-            return
-        run.next = run.outstanding = 0
+        run.batches = ml.batch_c1_ops(ops)
+        run.c1_total_ops = len(ops)
+        run.c1_acked_ops = 0
+        run.in_flight = {}
+        run.next = 0
         run.state = "moving"
-        begin = "gcode begin xonly" if self.x_only.get() else "gcode begin"
-        self.send(begin, lambda m: self._board_started(run, m))
+        if not run.batches:
+            self._end_gcode(run, "Finished" + (" the test run" if run.test else ""))
+            return
+        self.send("stream begin", lambda m: self._c1_started(run, m))
 
     def _c1_started(self, run, m):
         if self.gcode_run is not run:
@@ -1730,7 +1497,7 @@ class App:
 
     def _c1_ack(self, m):
         run = self.gcode_run
-        if not run or not run.c1:
+        if not run:
             return
         seq = m.get("seq")
         run.in_flight.pop(seq, None)
@@ -1743,57 +1510,9 @@ class App:
         run.c1_acked_ops = m.get("ops", run.c1_acked_ops)
         self._send_c1_batches(run)
 
-    def _board_started(self, run, m):
-        if self.gcode_run is not run:
-            return
-        if m["type"] != "gcode":
-            self._end_gcode(run, f"Not started: {m.get('message')}")
-            return
-        run.room = m["room"]
-        self._send_board_lines(run)
-
-    def _send_board_lines(self, run):
-        """Sends lines while the board surely has room: it takes a line only with
-        BOARD_LINE_ROOM moves free, and a Cartesian line makes at most one move (a wall
-        plotter's makes up to BOARD_MAX_SEGMENTS, so it waits for each reply)."""
-        if self.gcode_run is not run or run.stopping or run.ended:
-            return
-        # A wall plotter's line can make up to BOARD_MAX_SEGMENTS moves, so send one at a time.
-        in_flight = 1 if self.machine.wall else BOARD_IN_FLIGHT
-        while (run.next < len(run.lines) and run.outstanding < in_flight
-               and run.room - run.outstanding - 1 >= BOARD_LINE_ROOM):
-            index = run.next
-            if not self.send(f"g {run.lines[index]}", lambda m, i=index: self._board_line_answered(run, i, m),
-                             quiet=True):
-                return
-            run.next += 1
-            run.outstanding += 1
-        if run.next == len(run.lines) and not run.outstanding:
-            run.ended = True
-            self.send("gcode end", quiet=True)
-        self.gcode_progress.configure(text=f"Sent {run.next:,} of {len(run.lines):,} lines")
-
-    def _board_line_answered(self, run, index, m):
-        if self.gcode_run is not run:
-            return
-        run.outstanding -= 1
-        if m["type"] in ("gcode", "busy"):
-            run.room = m["room"]
-        if m["type"] == "busy":
-            if run.next != index + 1 or run.outstanding:  # a later line went ahead of it
-                self._fail_gcode(run, {"message": "lines went out of order"})
-                return
-            run.next = index  # send it again once there's room
-        elif m["type"] != "gcode":
-            if not run.stopping:
-                self.log(f"Line {index + 1}: {m.get('message')}")
-                self._fail_gcode(run, m)
-            return
-        self._send_board_lines(run)
-
     def _board_done(self, m):
         run = self.gcode_run
-        if not run or not run.board:
+        if not run:
             return
         if m["result"] == "complete":
             self._end_gcode(run, "Finished" + (" the test run" if run.test else ""))
@@ -1803,43 +1522,15 @@ class App:
 
     def _gcode_room(self, m):
         run = self.gcode_run
-        if run and run.board:
-            if run.state == "moving" and "gcode_room" in m:
-                if run.c1:
-                    run.room = m["gcode_room"]
-                    self._send_c1_batches(run)
-                elif not run.outstanding:
-                    run.room = m["gcode_room"]
-                    self._send_board_lines(run)
-            return
-        if run and run.state == "moving" and m.get("joined") and not run.ended:
-            run.free = m["free_moves"]
-            self._send_moves(run)
-
-    def _gcode_finished(self, m):
-        run = self.gcode_run
-        if not run or run.state != "moving" or run.board:
-            return  # a board run ends with gcode_done
-        if m["result"] != "complete" or run.stopping or not run.ended:
-            reason = {"stopped": "Stopped", "complete": "Stopped", "aborted": "Aborted",
-                      "host_timeout": "Stopped: the dashboard was too slow to reply"}.get(
-                          m["result"], f"Stopped: {m['result']}")
-            self._end_gcode(run, reason)
-            return
-        self._pause_gcode(run)
-
-    def _pause_gcode(self, run):
-        seconds = run.program.jobs[run.job].pause
-        run.state = "pausing"
-        run.job += 1
-        self.gcode_progress.configure(text=f"Pausing for {seconds:g} s" if seconds else "")
-        run.timer = self.root.after(round(seconds * 1000), lambda: self._start_job(run))
+        if run and run.state == "moving" and "gcode_room" in m:
+            run.room = m["gcode_room"]
+            self._send_c1_batches(run)
 
     def _cancel_gcode(self):
         run = self.gcode_run
         if not run:
             return
-        run.stopping = True  # if it's moving, it ends when the Pico says it has stopped
+        run.stopping = True
         if run.state != "moving":
             self._end_gcode(run, "Stopped")
 
@@ -1847,21 +1538,13 @@ class App:
         if self.gcode_run is not run:
             return
         self.gcode_run = None
-        if run.timer:
-            self.root.after_cancel(run.timer)
-        self.log(f"G-code: {text}")
+        self.log(f"Stream: {text}")
         self.gcode_progress.configure(text=text)
         if self.dry_by_us:
             self.dry_by_us = False
             self.send("dry off", quiet=True)
         self.send("status", quiet=True)
         self._refresh()
-
-    def _show_progress(self, run):
-        jobs = run.program.jobs
-        which = f"Part {run.job + 1} of {len(jobs)}: " if len(jobs) > 1 else ""
-        self.gcode_progress.configure(text=f"{which}sent {run.sent:,} of "
-                                           f"{len(jobs[run.job].moves):,} moves")
 
     # ---- leaving: stop, wait, disable, then close ----
 

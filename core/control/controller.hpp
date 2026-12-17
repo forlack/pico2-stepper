@@ -2,34 +2,31 @@
 // Motion Protocol v1 controller for timer-driven boards (ESP32 and PC simulator):
 // unified JSON control/telemetry + C1 Binary Cartesian streaming (protocol.hpp, protocol.cpp).
 //
-// Keeps all Pico-compatible JSON commands so host/dashboard.py works with both Pico and ESP32,
-// plus native commands for calibration and WiFi (`cord`, `jog`, `hold`, `resume`, `stream`,
-// `telemetry`, `wifi`, `perf`). Plain C++ on top of Platform.
+// Zero ASCII G-code parsing on the board: the host compiles G-code or paths into C1 binary
+// frames (`0x02 'M'`), and MotionRunner executes them through the on-board kinematics engine.
 #include <cstdint>
 
-#include "gcode_runner.hpp"
+#include "motion_runner.hpp"
 #include "platform.hpp"
 #include "saved_config.hpp"
 #include "timer_stepper.hpp"
 
 class Controller {
 public:
-    static constexpr uint64_t kHostTimeoutUs = 1000000;  // raw `join` moves stop without commands
-
-    Controller(Platform& p, const gcode::Limits& limits) : p_(p), stepper_(p), limits_(limits) {}
+    Controller(Platform& p, const motion::Limits& limits) : p_(p), stepper_(p), limits_(limits) {}
 
     void start();  // once: loads the saved config and emits hello
     void poll();   // often: reads input, runs commands, drains C1 batches, plans, reports
     void on_timer() { stepper_.on_timer(); }  // from the platform's timer interrupt
 
-    void handle(char* line);  // one text command (the PC tests call this directly)
+    void handle(char* line);  // one text command
     TimerStepper& stepper() { return stepper_; }
 
 private:
-    struct Joined : JoinedOutput {
+    struct Joined : motion::JoinedOutput {
         Controller* c = nullptr;
         const char* begin(double accel, double corner, double y_weight) override;
-        const char* add(const gcode::Move* moves, uint32_t count) override;
+        const char* add(const motion::Move* moves, uint32_t count) override;
         const char* end() override;
         uint32_t free_moves() override;
         uint32_t max_batch() override;
@@ -42,11 +39,10 @@ private:
         void steps_made(uint64_t counts[2]) override;
         void keep_fed() override;
     };
-    enum class RunKind : uint8_t { None, Gcode, Stream, Jog };
+    enum class RunKind : uint8_t { None, Stream, Jog };
 
     void out(const char* format, ...);
     void reply(const char* error);
-    void reply_room(const char* error);
     void print_status(const char* type);
     void print_params();
     void print_saved();
@@ -57,8 +53,6 @@ private:
     bool stepper_finished();
     void handle_axes();
     void handle_cfg();
-    void handle_joined(bool moves);
-    void handle_gcode();
     void handle_pen(const char* what);
     // Motion Protocol v1 (protocol.cpp)
     static constexpr uint32_t kLineBudgetUs = 1000;
@@ -86,35 +80,32 @@ private:
     const char* state_name(const TimerStatus& s) const;
     void poll_telemetry();
 
-    void set_pen(bool down);  // nothing without a pen
+    void set_pen(bool down);
     const char* pen_name() const;
     const char* single_move(int32_t steps, double accel);
 
     Platform& p_;
     TimerStepper stepper_;
-    gcode::Limits limits_;
+    motion::Limits limits_;
     Machine wiring_{};
     bool has_machine_ = false;
     bool pen_down_ = false;
-    uint32_t pen_us_ = 0;  // the pulse width now, 0: no pen
+    uint32_t pen_us_ = 0;
     Joined joined_;
-    GcodeRunner runner_;
-    MoveHistory history_;  // for feed hold / resume
+    motion::MotionRunner runner_;
+    motion::MoveHistory history_;
     saved_config::Upload upload_;
     uint8_t record_[saved_config::kRecordSize];
 
-    // Settings, as the Pico's: microsteps/s and microsteps/s².
+    // Planner / single-move settings (microsteps/s and microsteps/s²).
     double speed_ = 800, accel_ = 1600, start_ = 80, limit_us_ = 10, corner_ = 400;
     uint32_t queue_us_ = 20000;
     int64_t planned_steps_ = 0;
-    double joined_weight_ = 1;  // the Y weight from join begin, for the config's caps
-    bool raw_join_ = false;     // true only for legacy PC-streamed `join` moves (host timeout)
     RunKind run_kind_ = RunKind::None;
 
     char line_[256];
     size_t length_ = 0;
     bool overflow_ = false;
-    uint64_t last_command_ = 0;
 
     // Performance counters (reported & reset by `perf`)
     uint64_t perf_parse_us_ = 0, perf_line_max_us_ = 0, fed_us_ = 0;

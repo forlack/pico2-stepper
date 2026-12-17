@@ -3,7 +3,7 @@ set(CORE ${CMAKE_CURRENT_LIST_DIR}/../../../core)
 idf_component_register(
     SRCS "main.cpp" "net.cpp"
          "${CORE}/control/controller.cpp" "${CORE}/control/timer_stepper.cpp" "${CORE}/control/protocol.cpp"
-         "${CORE}/motion/gcode.cpp" "${CORE}/motion/gcode_runner.cpp" "${CORE}/motion/multi_axis.cpp"
+         "${CORE}/motion/motion_runner.cpp" "${CORE}/motion/multi_axis.cpp"
          "${CORE}/motion/path.cpp" "${CORE}/motion/a2_packer.cpp" "${CORE}/motion/wall_plotter.cpp"
          "${CORE}/machine/machine.cpp" "${CORE}/machine/saved_config.cpp"
     INCLUDE_DIRS "." "${CORE}/control" "${CORE}/motion" "${CORE}/machine"
@@ -13,6 +13,6 @@ idf_component_register(
 # save 12 KB, but LookAhead<2> has the Pico's own move type: not yet.)
 target_compile_definitions(${COMPONENT_LIB} PRIVATE MOTION_AXES=3 MOTION_QUEUE=256)
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
-# The G-code maths is float, and must give gcode.py's bits: no fused multiply-adds (madd.s).
-set_source_files_properties("${CORE}/motion/gcode.cpp" "${CORE}/motion/wall_plotter.cpp"
+# Kinematics maths is float32 and must give kinematics.js / gcode.py's bits: no FMA (madd.s).
+set_source_files_properties("${CORE}/motion/motion_runner.cpp" "${CORE}/motion/wall_plotter.cpp"
     PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")

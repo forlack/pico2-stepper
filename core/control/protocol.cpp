@@ -98,7 +98,7 @@ const char* Controller::ensure_stream() {
     if (runner_.active()) return "another program is running";
     if (st.moving) return "busy";
     runner_.set_history(&history_);
-    const char* err = runner_.begin(wiring_, limits_, joined_, false, nullptr, false);
+    const char* err = runner_.begin(wiring_, limits_, joined_);
     if (!err) {
         run_kind_ = RunKind::Stream;
         stream_seq_ = 0;
@@ -122,13 +122,13 @@ void Controller::bin_drain() {
             const char* err = nullptr;
             uint16_t next_off = f.offset;
             if (f.kind == proto::kKindCartesian) {
-                if (static_cast<size_t>(f.len - f.offset) < sizeof(BinCartesianOp)) {
+                if (static_cast<size_t>(f.len - f.offset) < sizeof(motion::BinCartesianOp)) {
                     err = "truncated cartesian op";
                 } else {
-                    BinCartesianOp op;
+                    motion::BinCartesianOp op;
                     memcpy(&op, f.data + f.offset, sizeof op);
                     next_off = static_cast<uint16_t>(f.offset + sizeof op);
-                    err = runner_.binary_cartesian(op);
+                    err = runner_.exec(op);
                 }
             } else {
                 err = "unsupported binary frame kind";
@@ -150,7 +150,7 @@ void Controller::bin_drain() {
             stream_seq_ = f.seq;
             if (f.flags & proto::kFlagEnd) runner_.end();
             out("{\"type\":\"ack\",\"seq\":%u,\"room\":%lu,\"ops\":%lu}\n", f.seq,
-                (unsigned long)runner_.room(), (unsigned long)runner_.lines());
+                (unsigned long)runner_.room(), (unsigned long)runner_.ops());
             ++bin_head_;
         }
     }
@@ -219,7 +219,6 @@ void Controller::handle_cord() {
         stepper_.abort();
         return reply(err);
     }
-    raw_join_ = false;
     reply(stepper_.end_joined());
 }
 
@@ -244,14 +243,14 @@ void Controller::handle_jog() {
     const double tx = absolute ? x : cur_xy[0] + x;
     const double ty = absolute ? y : cur_xy[1] + y;
     runner_.set_history(&history_);
-    if (const char* err = runner_.begin(wiring_, limits_, joined_, false, nullptr, false)) return reply(err);
-    BinCartesianOp op{};
+    if (const char* err = runner_.begin(wiring_, limits_, joined_)) return reply(err);
+    motion::BinCartesianOp op{};
     op.op = 1;
     op.flags = 1;
     op.x = static_cast<float>(tx);
     op.y = static_cast<float>(ty);
     op.feed = static_cast<float>(speed_mm_s * 60.0);
-    if (const char* err = runner_.binary_cartesian(op)) {
+    if (const char* err = runner_.exec(op)) {
         runner_.reset();
         return reply(err);
     }

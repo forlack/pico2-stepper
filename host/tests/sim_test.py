@@ -22,7 +22,31 @@ sys.path.insert(0, str(HERE))
 import dashboard
 import gcode
 import machine
-from dashboard_test import close, pump
+
+
+def pump(root, condition, timeout=4.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        try:
+            root.update()
+        except tk.TclError:
+            pass
+        if condition():
+            return
+        time.sleep(0.01)
+    raise AssertionError("timed out")
+
+
+def closed(root):
+    try:
+        return not root.winfo_exists()
+    except tk.TclError:
+        return True
+
+
+def close(root, app):
+    app.begin_shutdown(root.destroy)
+    pump(root, lambda: closed(root), timeout=10)
 
 SIM = HERE.parent / "build-test" / "sim_board"
 HALF = [(0x98C46231 >> (4 * k)) & 0xF for k in range(8)]  # the half-step coil patterns
@@ -121,7 +145,7 @@ def run():
     # A new board: nothing saved. The dashboard learns it's an ESP32.
     sim = Sim(folder.name, storage)
     root, app = connect(sim.port)
-    assert app.board == "esp32" and app.board_gcode and app.pico_config == "", (app.board, app.pico_config)
+    assert app.board == "esp32" and app.pico_config == "", (app.board, app.pico_config)
     # Save a config from the editor: pins that the Pico couldn't use are fine here.
     app.open_editor()
     app.editor.set_text(ONE)
