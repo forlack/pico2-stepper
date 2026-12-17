@@ -1,6 +1,6 @@
 #include "controller.hpp"
 
-#include "grbl.hpp"
+#include "protocol.hpp"
 
 #include <cerrno>
 #include <cmath>
@@ -71,7 +71,7 @@ void Controller::start() {
         if (!machine::parse(words, count, m)) apply(m);
     }
     last_command_ = p_.now_us();
-    grbl_banner();  // a sender waits for it; the dashboard ignores lines that aren't JSON
+    out("{\"type\":\"hello\",\"protocol\":\"%s\",\"board\":\"%s\"}\n", proto::kVersion, p_.name());
 }
 
 const char* Controller::apply(const Machine& m) {
@@ -132,70 +132,74 @@ void Controller::handle_pen(const char* what) {
 
 // ---- The main loop ----
 
-void Controller::poll() {
-    // Grbl lines wait for room. Reading stops only for a sender that sends more than $I says
-    // (kRxReserve is never used by one that counts), so realtime characters are never stuck.
-    for (int c; (mode_ == Mode::Json || fifo_free() > 300) && (c = p_.read_char()) >= 0;) {
-        if (mode_ == Mode::Grbl) {
-            grbl_char(static_cast<unsigned char>(c));
-            continue;
-        }
-        if (c == grbl::kReset || (!length_ && !overflow_ && (c == '?' || c == '!' || c == '~'))) {
-            to_grbl();  // a sender's first character
-            grbl_char(static_cast<unsigned char>(c));
-            continue;
-        }
-        if ((c == '\n' || c == '\r') && length_ && !overflow_) {
-            line_[length_] = 0;
-            if (!grbl::json_command(line_)) {  // G-code or $: a sender
-                to_grbl();
-                fifo_push(line_);
-                continue;
-            }
-        }
-        if (c == '\n' || c == '\r') {
-            line_[length_] = 0;
-            last_command_ = p_.now_us();
-            if (overflow_) {
-                upload_.clear();
-                reply("line too long");
-            } else if (length_) {
-                handle(line_);
-            }
-            last_command_ = p_.now_us();
-            length_ = 0;
-            overflow_ = false;
-        } else if (length_ < sizeof line_ - 1) {
-            line_[length_++] = static_cast<char>(c);
-        } else {
-            overflow_ = true;
-        }
-    }
-    if (mode_ == Mode::Grbl) {
-        grbl_lines();
-        stepper_.poll();
-        stepper_finished();
-        runner_.poll();
-        if (runner_.take_finished() && runner_.state() == GcodeRunner::State::Failed) {
-            out("[MSG:stopped: %s]\r\n", runner_.error());
-        }
+void Controller::feed_char(unsigned char c) {
+    if (bin_rx_state_ != 0) return bin_byte(c);
+    if (!length_ && !overflow_ && c == proto::kMagic0) {
+        bin_rx_hdr_[0] = proto::kMagic0;
+        bin_rx_state_ = 1;
         return;
     }
-    // The PC sends the moves, and the user needs it for Stop.
-    if (p_.now_us() - last_command_ > kHostTimeoutUs && stepper_.joined_active()) {
+    if (!length_ && !overflow_ && c == proto::kCancelByte) {
+        bin_reset();
         runner_.cancel();
+        if (stepper_.joined_active()) stepper_.stop();
+        set_pen(false);
+        raw_join_ = false;
+        run_kind_ = RunKind::None;
+        out("{\"type\":\"stopped\"}\n");
+        return;
+    }
+    if (c == '\n' || c == '\r') {
+        line_[length_] = 0;
+        last_command_ = p_.now_us();
+        if (overflow_) {
+            upload_.clear();
+            reply("line too long");
+        } else if (length_) {
+            handle(line_);
+        }
+        last_command_ = p_.now_us();
+        length_ = 0;
+        overflow_ = false;
+    } else if (length_ < sizeof line_ - 1) {
+        line_[length_++] = static_cast<char>(c);
+    } else {
+        overflow_ = true;
+    }
+}
+
+void Controller::poll() {
+    for (int c; !bin_full() && (c = p_.read_char()) >= 0;) {
+        feed_char(static_cast<unsigned char>(c));
+    }
+    if (bin_head_ != bin_tail_) bin_drain();
+    // Legacy PC-streamed `join` moves rely on host polling; C1 streams, G-code and jogs don't.
+    if (raw_join_ && !runner_.active() && p_.now_us() - last_command_ > kHostTimeoutUs && stepper_.joined_active()) {
         stepper_.stop(StepResult::HostTimeout);
         set_pen(false);
+        raw_join_ = false;
     }
     stepper_.poll();
     const bool finished = stepper_finished();
     runner_.poll();
     if (runner_.take_finished()) {
         const bool done = runner_.state() == GcodeRunner::State::Done;
-        out("{\"type\":\"gcode_done\",\"result\":\"%s\",\"lines\":%lu,\"message\":\"%s\"}\n",
-            done ? "complete" : "failed", (unsigned long)runner_.lines(), done ? "" : runner_.error());
+        const RunKind kind = run_kind_;
+        run_kind_ = RunKind::None;
+        if (kind == RunKind::Stream) {
+            out("{\"type\":\"stream_done\",\"result\":\"%s\",\"ops\":%lu,\"seq\":%u,\"message\":\"%s\"}\n",
+                done ? "complete" : "failed", (unsigned long)runner_.lines(), static_cast<unsigned>(stream_seq_),
+                done ? "" : runner_.error());
+        } else if (kind == RunKind::Gcode) {
+            out("{\"type\":\"gcode_done\",\"result\":\"%s\",\"lines\":%lu,\"message\":\"%s\"}\n",
+                done ? "complete" : "failed", (unsigned long)runner_.lines(), done ? "" : runner_.error());
+        }
     }
-    if (finished) print_status("finished");
+    if (finished) {
+        raw_join_ = false;
+        print_status("finished");
+    }
+    poll_telemetry();
 }
 
 // Once when joined moves end. Before the runner's poll: if the steps ran out, the moves
@@ -212,31 +216,36 @@ bool Controller::stepper_finished() {
 
 void Controller::print_status(const char* type) {
     const TimerStatus s = stepper_.status();
+    double xy[2] = {0, 0}, cords[2] = {0, 0};
+    current_xy(s, xy, cords);
+    const char* st = state_name(s);
     if (wiring_.xy()) {
-        out("{\"type\":\"%s\",\"axes\":\"xy\",\"moving\":%s,\"enabled\":%s,\"dry\":%s,"
-            "\"position\":%lld,\"position_y\":%lld,\"position_certain\":%s,\"planned_speed\":0,"
-            "\"elapsed_us\":%llu,\"queued_packets\":0,\"late_steps\":%lu,\"joined\":%s,"
+        out("{\"type\":\"%s\",\"state\":\"%s\",\"held\":%s,\"axes\":\"xy\",\"moving\":%s,\"enabled\":%s,\"dry\":%s,"
+            "\"position\":%lld,\"position_y\":%lld,\"position_certain\":%s,\"xy\":[%.3f,%.3f],\"cords\":[%.3f,%.3f],"
+            "\"planned_speed\":0,\"elapsed_us\":%llu,\"queued_packets\":0,\"late_steps\":%lu,\"joined\":%s,"
             "\"free_moves\":%lu,\"segments\":%lu,\"result\":\"%s\",\"coils\":%lu,\"coils_y\":%lu,"
-            "\"gcode_room\":%lu,\"pen\":\"%s\"}\n",
-            type, b(s.moving), b(s.enabled), b(s.dry_run), (long long)(sign(0) * s.position[0]),
-            (long long)(sign(1) * s.position[1]), b(s.position_certain), (unsigned long long)s.elapsed_us,
-            (unsigned long)s.late_steps, b(s.moving), (unsigned long)s.free_moves,
-            (unsigned long)s.segments, step_result_name(s.result), (unsigned long)s.coils[0],
-            (unsigned long)s.coils[1], (unsigned long)runner_.room(), pen_name());
+            "\"gcode_room\":%lu,\"stream_seq\":%u,\"pen\":\"%s\",\"pen_us\":%lu}\n",
+            type, st, b(runner_.held()), b(s.moving), b(s.enabled), b(s.dry_run),
+            (long long)(sign(0) * s.position[0]), (long long)(sign(1) * s.position[1]), b(s.position_certain),
+            xy[0], xy[1], cords[0], cords[1], (unsigned long long)s.elapsed_us, (unsigned long)s.late_steps,
+            b(s.moving), (unsigned long)s.free_moves, (unsigned long)s.segments, step_result_name(s.result),
+            (unsigned long)s.coils[0], (unsigned long)s.coils[1], (unsigned long)runner_.room(),
+            static_cast<unsigned>(stream_seq_), pen_name(), (unsigned long)pen_us_);
         return;
     }
-    out("{\"type\":\"%s\",\"moving\":%s,\"enabled\":%s,\"dry\":%s,\"position\":%lld,"
-        "\"position_certain\":%s,\"planned_speed\":%.1f,\"planned_steps\":%llu,"
+    out("{\"type\":\"%s\",\"state\":\"%s\",\"held\":%s,\"moving\":%s,\"enabled\":%s,\"dry\":%s,\"position\":%lld,"
+        "\"position_certain\":%s,\"xy\":[%.3f,0],\"planned_speed\":%.1f,\"planned_steps\":%llu,"
         "\"emitted_steps\":%lu,\"planned_us\":0,\"elapsed_us\":%llu,"
         "\"queued_packets\":0,\"planned_packets\":0,\"late_steps\":%lu,\"joined\":%s,"
         "\"free_moves\":%lu,\"segments\":%lu,\"dir_pin\":0,\"cores\":1,\"result\":\"%s\","
-        "\"coils\":%lu,\"gcode_room\":%lu,\"pen\":\"%s\"}\n",
-        type, b(s.moving), b(s.enabled), b(s.dry_run), (long long)(sign(0) * s.position[0]),
-        b(s.position_certain), s.moving ? speed_ : 0.0,
+        "\"coils\":%lu,\"gcode_room\":%lu,\"stream_seq\":%u,\"pen\":\"%s\",\"pen_us\":%lu}\n",
+        type, st, b(runner_.held()), b(s.moving), b(s.enabled), b(s.dry_run), (long long)(sign(0) * s.position[0]),
+        b(s.position_certain), xy[0], s.moving ? speed_ : 0.0,
         (unsigned long long)(planned_steps_ ? planned_steps_ : s.steps[0]), (unsigned long)s.steps[0],
         (unsigned long long)s.elapsed_us, (unsigned long)s.late_steps, b(s.moving),
         (unsigned long)s.free_moves, (unsigned long)s.segments, step_result_name(s.result),
-        (unsigned long)s.coils[0], (unsigned long)runner_.room(), pen_name());
+        (unsigned long)s.coils[0], (unsigned long)runner_.room(), static_cast<unsigned>(stream_seq_), pen_name(),
+        (unsigned long)pen_us_);
 }
 
 void Controller::print_params() {
@@ -405,6 +414,7 @@ void Controller::handle_joined(bool moves) {
                 joined_weight_ = weight;
                 error = stepper_.begin_joined(wiring_.cap_accel(accel, weight), corner_, weight, limit_us_,
                                               queue_us_);
+                if (!error) raw_join_ = true;
             }
         } else if (action && !strcmp(action, "end")) {
             error = stepper_.end_joined();
@@ -423,7 +433,10 @@ void Controller::handle_gcode() {
         const TimerStatus s = stepper_.status();
         if (!s.enabled && !s.dry_run) return reply("driver disabled: send enable, or dry on");
         planned_steps_ = 0;
-        reply_room(runner_.begin(wiring_, limits_, joined_, option != nullptr));
+        runner_.set_history(&history_);
+        const char* err = runner_.begin(wiring_, limits_, joined_, option != nullptr);
+        if (!err) run_kind_ = RunKind::Gcode;
+        reply_room(err);
     } else if (action && !strcmp(action, "end") && !option) {
         runner_.end();
         reply_room(nullptr);
@@ -433,12 +446,17 @@ void Controller::handle_gcode() {
 }
 
 void Controller::handle(char* line) {
-    // Lines taken exactly as sent: a config line, or a line of G-code.
+    // Lines taken exactly as sent: a config line, a line of G-code, or WiFi credentials.
     if (!strncmp(line, "cfg +", 5) && (line[5] == 0 || line[5] == ' ')) {
         return reply(upload_.add_line(line[5] ? line + 6 : line + 5));
     }
     if (line[0] == 'g' && (line[1] == ' ' || line[1] == 0)) {
         return reply_room(runner_.line(line[1] ? line + 2 : line + 1));
+    }
+    if (!strncmp(line, "wifi", 4) && (line[4] == 0 || line[4] == ' ' || line[4] == '\t')) {
+        const char* rest = line + 4;
+        while (*rest == ' ' || *rest == '\t') ++rest;
+        return handle_wifi(rest);
     }
     const char* cmd = strtok(line, " \t");
     if (!cmd) return;
@@ -447,10 +465,19 @@ void Controller::handle(char* line) {
     if (is("axes")) return handle_axes();
     if (is("cfg")) return handle_cfg();
     if (is("gcode")) return handle_gcode();
+    if (is("stream")) return handle_stream();
+    if (is("hold")) return handle_hold();
+    if (is("resume")) return handle_resume();
+    if (is("cord")) return handle_cord();
+    if (is("jog")) return handle_jog();
+    if (is("telemetry")) return handle_telemetry();
+    if (is("perf")) return handle_perf();
     if (is("pen")) return handle_pen(strtok(nullptr, " \t"));
     const char* a = strtok(nullptr, " \t");
     const char* b2 = strtok(nullptr, " \t");
-    if (is("status")) {
+    if (is("hello")) {
+        out("{\"type\":\"hello\",\"protocol\":\"%s\",\"board\":\"%s\"}\n", proto::kVersion, p_.name());
+    } else if (is("status")) {
         print_status("status");
     } else if (is("params")) {
         print_params();
@@ -473,21 +500,28 @@ void Controller::handle(char* line) {
         if (!parse_steps(a, steps)) return reply("usage: move|move_const <microsteps>, up to +/-1000000000");
         reply(single_move(steps, is("move_const") ? 2000000 : accel_));
     } else if (is("stop")) {
+        bin_reset();
         runner_.cancel();
         stepper_.stop();
         set_pen(false);
+        raw_join_ = false;
         reply(nullptr);
     } else if (is("abort")) {
+        bin_reset();
         runner_.cancel();
         stepper_.abort();
         set_pen(false);
+        raw_join_ = false;
         reply(nullptr);
     } else if (is("zero")) {
+        if (runner_.active() || stepper_.status().moving) return reply("busy: stop before zeroing");
         reply(stepper_.zero());
     } else if (is("help")) {
-        out("{\"type\":\"help\",\"commands\":\"status | params | set NAME VALUE | enable | disable | "
-            "dry on/off | axes ... | cfg ... | gcode begin/end | g LINE | move N | move_const N | "
-            "join begin/end | j ... | pen up/down/US | stop | abort | zero\"}\n");
+        out("{\"type\":\"help\",\"protocol\":\"%s\",\"commands\":\"hello | status | params | set NAME VALUE | "
+            "enable | disable | dry on/off | axes ... | cfg ... | stream begin/end | gcode begin/end | g LINE | "
+            "hold | resume | jog X Y SPEED [abs] | cord L R SPEED | pen up/down/US | telemetry HZ | "
+            "wifi [ssid|password|rejoin|stats|reset] | perf | move N | join begin/end | j ... | stop | abort | zero\"}\n",
+            proto::kVersion);
     } else if (is("driver") || is("xy") || is("bench") || is("spin") || is("profile") || is("bootsel")) {
         reply("not on this board: use axes, or a config from the dashboard");
     } else {

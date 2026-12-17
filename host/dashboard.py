@@ -17,6 +17,7 @@ from serial.tools import list_ports
 
 import gcode
 import machine
+import motion_link as ml
 
 # Drivers, pins and microstepping come from a machine config (machine.py, config/). The
 # Pico keeps one in flash (`cfg`): the dashboard reads it on connect, and its editor saves it.
@@ -142,17 +143,23 @@ def config_lines(text):
 
 
 class Link:
-    """Serial connection. A thread reads lines; everything else is UI-thread only."""
+    """Serial or WebSocket (ws://...) connection. A thread reads JSON lines; everything else is UI-thread only."""
 
     def __init__(self, port, pico=True):
-        # exclusive: refuse to share the port with another program. The Pico only talks
-        # once DTR is on. On an ESP32 dev board DTR and RTS drive reset and boot mode, so
-        # they stay off, or opening the port could reset it.
-        self.serial = serial.Serial(None, 115200, timeout=0.1, write_timeout=1, exclusive=True)
-        self.serial.port = port
-        if not pico:
-            self.serial.dtr = self.serial.rts = False
-        self.serial.open()
+        self.ws = port.startswith("ws://")
+        if self.ws:
+            self.ch = ml.WebSocketChannel(port)
+            self.serial = type("_WsPort", (), {"port": port})()
+        else:
+            # exclusive: refuse to share the port with another program. The Pico only talks
+            # once DTR is on. On an ESP32 dev board DTR and RTS drive reset and boot mode, so
+            # they stay off, or opening the port could reset it.
+            self.ch = None
+            self.serial = serial.Serial(None, 115200, timeout=0.1, write_timeout=1, exclusive=True)
+            self.serial.port = port
+            if not pico:
+                self.serial.dtr = self.serial.rts = False
+            self.serial.open()
         self.incoming = queue.Queue()
         self.pending = deque()  # (command, callback, time sent), in reply order
         self.synced = False
@@ -163,19 +170,34 @@ class Link:
         # plain newline would run it. An over-long line is always rejected, and
         # its error reply marks where our own replies begin.
         self.resynced = False
-        self.serial.write(b"#" * 300 + b"\n")  # the firmware takes up to 255
+        self._write_raw(b"#" * 300 + b"\n")  # the firmware takes up to 255
+
+    def _write_raw(self, data):
+        if self.ws:
+            self.ch.write(data)
+        else:
+            self.serial.write(data)
+
+    def send_binary(self, data):
+        if self.ws:
+            self.ch.write_binary(data)
+        else:
+            self.serial.write(data)
 
     def resync(self):
         """Once, if no reply came: a board that was starting up may have missed it."""
         if not self.synced and not self.resynced and time.monotonic() - self.opened > 1.0:
             self.resynced = True
-            self.serial.write(b"#" * 300 + b"\n")
+            self._write_raw(b"#" * 300 + b"\n")
 
     def _read(self):
         buffer = b""
         try:
             while not self.closing:
-                buffer += self.serial.read(self.serial.in_waiting or 1)
+                chunk = self.ch.read() if self.ws else self.serial.read(self.serial.in_waiting or 1)
+                if not chunk:
+                    continue
+                buffer += chunk
                 *lines, buffer = buffer.split(b"\n")
                 for line in lines:
                     try:
@@ -189,7 +211,7 @@ class Link:
                 self.incoming.put({"type": "lost", "message": str(error)})
 
     def send(self, command, callback=None):
-        self.serial.write((command + "\n").encode())
+        self._write_raw((command + "\n").encode())
         self.pending.append((command, callback, time.monotonic()))
 
     def timed_out(self):
@@ -200,7 +222,10 @@ class Link:
     def close(self):
         self.closing = True
         try:
-            self.serial.close()
+            if self.ws:
+                self.ch.close()
+            else:
+                self.serial.close()
         except (OSError, serial.SerialException):
             pass
 
@@ -218,8 +243,11 @@ class GcodeRun:
         self.ended = False       # "join end" has been sent
         self.free = 0            # room in the Pico's queue when it last replied
         self.unanswered = 0      # moves it hasn't replied about since
-        # Run by the board: lines go to it, and it parses them.
+        # Run by the board: lines go to it, and it parses them (or C1 binary batches on ESP32).
         self.board = False
+        self.c1 = False
+        self.batches, self.c1_total_ops, self.c1_acked_ops = [], 0, 0
+        self.in_flight = {}
         self.lines, self.next, self.outstanding, self.room = [], 0, 0, 0
         self.timer = None        # for a pause
 
@@ -411,6 +439,9 @@ class App:
         self.x_only = tk.BooleanVar(value=False)
         self.test_run = tk.BooleanVar(value=False)
         self.move_axis = tk.StringVar(value="X")
+        self.target_var = tk.StringVar(value=port or "")
+        self.cord_mm = tk.StringVar(value="10")
+        self.pen_us_var = tk.StringVar(value="1500")
         self._build()
         for text in self.early_log:
             self.log(text)
@@ -660,8 +691,11 @@ class App:
         top.columnconfigure(0, weight=1)
         self.connection = ttk.Label(top, text="Not connected")
         self.connection.grid(row=0, column=0, sticky="w")
+        self.target_box = ttk.Combobox(top, textvariable=self.target_var, width=22,
+                                       values=("", "ws://motion.local/ws"))
+        self.target_box.grid(row=0, column=1, padx=(6, 6))
         self.connect_button = button(top, "Connect", self.toggle_connection)
-        self.connect_button.grid(row=0, column=1)
+        self.connect_button.grid(row=0, column=2)
 
         live = ttk.LabelFrame(main, text="Live", padding=10)
         live.grid(sticky="ew", pady=8)
@@ -751,6 +785,10 @@ class App:
         self.stop_button.grid(row=2, column=0, sticky="ew", padx=(0, 4), pady=(8, 0))
         self.abort_button = button(move, "ABORT (Esc)", self.abort, style="Abort.TButton")
         self.abort_button.grid(row=2, column=1, sticky="ew", padx=(4, 0), pady=(8, 0))
+        self.hold_button = button(move, "Hold (pause)", self.toggle_hold)
+        self.hold_button.grid(row=3, column=0, sticky="ew", padx=(0, 4), pady=(6, 0))
+        self.home_button = button(move, "Go Home (0, 0)", self.go_home)
+        self.home_button.grid(row=3, column=1, sticky="ew", padx=(4, 0), pady=(6, 0))
 
         bottom = ttk.Frame(main)
         bottom.grid(sticky="nsew")
@@ -763,8 +801,29 @@ class App:
         # A pen servo ([pen] in the config): the board says "pen" in its status.
         self.pen_up_button = button(bottom, "Pen up", lambda: self.send("pen up"))
         self.pen_down_button = button(bottom, "Pen down", lambda: self.send("pen down"))
+        pen_us_box = ttk.Frame(bottom)
+        ttk.Entry(pen_us_box, textvariable=self.pen_us_var, width=6).grid(row=0, column=0, padx=(0, 4))
+        self.pen_us_button = button(pen_us_box, "Set µs", self.set_pen_us)
+        self.pen_us_button.grid(row=0, column=1, sticky="ew")
+        pen_us_box.columnconfigure(1, weight=1)
         self.pen_up_button.grid(row=1, column=0, sticky="ew", padx=2, pady=(4, 0))
         self.pen_down_button.grid(row=1, column=1, sticky="ew", padx=2, pady=(4, 0))
+        pen_us_box.grid(row=1, column=2, sticky="ew", padx=2, pady=(4, 0))
+
+        # Raw per-cord calibration jog (Motion Protocol v1 `cord L R SPEED`).
+        cord_row = ttk.Frame(bottom)
+        cord_row.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(6, 0))
+        ttk.Label(cord_row, text="Cord (mm)").grid(row=0, column=0, padx=(2, 4))
+        ttk.Entry(cord_row, textvariable=self.cord_mm, width=5).grid(row=0, column=1, padx=(0, 4))
+        self.cord_buttons = [
+            button(cord_row, "L −", lambda: self.jog_cord(-1, 0)),
+            button(cord_row, "L +", lambda: self.jog_cord(1, 0)),
+            button(cord_row, "R −", lambda: self.jog_cord(0, -1)),
+            button(cord_row, "R +", lambda: self.jog_cord(0, 1)),
+        ]
+        for idx, b in enumerate(self.cord_buttons, 2):
+            cord_row.columnconfigure(idx, weight=1)
+            b.grid(row=0, column=idx, sticky="ew", padx=2)
 
         self.log_box = tk.Text(main, height=7, width=60, state="disabled", wrap="word",
                                takefocus=False, font="TkFixedFont")
@@ -879,12 +938,21 @@ class App:
 
         allow(self.connect_button, not self.shutdown)
         self.connect_button.configure(text="Disconnect" if self.link else "Connect")
+        allow(self.target_box, not self.link and not self.shutdown)
         allow(self.enable_button, idle and not s["enabled"])
         allow(self.disable_button, idle and s["enabled"])
         allow(self.zero_button, idle)
         has_pen = bool(s) and s.get("pen", "none") != "none"
         allow(self.pen_up_button, idle and has_pen)
         allow(self.pen_down_button, idle and has_pen)
+        allow(self.pen_us_button, idle and has_pen)
+        is_v1 = self.board == "esp32"
+        held = bool(s and s.get("held"))
+        self.hold_button.configure(text="Resume" if held else "Hold (pause)")
+        allow(self.hold_button, ready and is_v1 and (bool(self.gcode_run) or held))
+        allow(self.home_button, idle and is_v1 and (s["enabled"] or s["dry"]))
+        for b in self.cord_buttons:
+            allow(b, idle and is_v1 and self.xy and (s["enabled"] or s["dry"]))
         self.machine_name.configure(text=self.machine_label())
         if self.editor:
             self.editor.refresh()
@@ -916,7 +984,15 @@ class App:
             self.speed.configure(text=f"{s['position_y']:,}")
             self.turns.configure(text=f"{turns:,.3f} turns{mm}")
             self.step_rate.configure(text=f"{y_turns:,.3f} turns{y_mm}")
-            self.queue_label.configure(text=f"Late steps (last segment): {s['late_steps']:,}")
+            parts = []
+            if "xy" in s:
+                parts.append(f"XY ({s['xy'][0]:.2f}, {s['xy'][1]:.2f}) mm")
+            if "cords" in s and self.machine.wall:
+                parts.append(f"Cords ({s['cords'][0]:+.2f}, {s['cords'][1]:+.2f}) mm")
+            if s.get("pen_us"):
+                parts.append(f"Pen {s.get('pen', '')} ({s['pen_us']} µs)")
+            parts.append(f"Late: {s['late_steps']:,}")
+            self.queue_label.configure(text="   •   ".join(parts))
         else:
             self.position_title.configure(text="Position (microsteps)")
             self.speed_title.configure(text="Planned speed (RPM)")
@@ -936,20 +1012,20 @@ class App:
     # ---- connection ----
 
     def connect(self):
-        port = self.fixed_port
+        port = self.target_var.get().strip() or self.fixed_port
         if not port:
             found = [p for p in list_ports.comports() if p.vid in BOARD_USB_IDS]
             if len(found) != 1:
                 self.log(f"Found several boards, choose one with --port: {', '.join(p.device for p in found)}"
-                         if found else "No board found. Plug it in, then click Connect.")
+                         if found else "No board found. Plug it in or pick ws://motion.local/ws, then click Connect.")
                 return
             port = found[0].device
-        pico = next((p.vid == PICO_USB_ID for p in list_ports.comports() if p.device == port), True)
+        pico = (not port.startswith("ws://")
+                and next((p.vid == PICO_USB_ID for p in list_ports.comports() if p.device == port), True))
         try:
             self.link = Link(port, pico)
         except (OSError, serial.SerialException) as error:
-            self.log(f"Can't open {port}. Close any other program using it, such as "
-                     f"miniterm (Ctrl+]), then click Connect. [{error}]")
+            self.log(f"Can't open {port}. [{error}]")
             return
         self.connection.configure(text=f"Connecting to {port}…")
         self._refresh()
@@ -1029,7 +1105,22 @@ class App:
                 self.log("Connected")
                 self.send("params", self._load_settings, quiet=True)
             return
-        if kind == "gcode_done":  # sent on its own, not as a reply
+        if kind == "telemetry_status":  # pushed status event
+            self.status = m
+            self._gcode_room(m)
+            if self.root_alive():
+                self._refresh()
+            return
+        if kind in ("hello", "stopped", "wifi_event"):  # unsolicited protocol events
+            if kind == "wifi_event":
+                self.log(f"WiFi: {m.get('event')} {m.get('ip', '')}".strip())
+            return
+        if kind == "ack":  # C1 binary batch ACK (unsolicited)
+            self._c1_ack(m)
+            if self.root_alive():
+                self._refresh()
+            return
+        if kind in ("gcode_done", "stream_done"):  # sent on its own, not as a reply
             self._board_done(m)
             if self.root_alive():
                 self._refresh()
@@ -1291,6 +1382,35 @@ class App:
         self.send("abort")
         self._cancel_gcode()
 
+    def toggle_hold(self):
+        if self.status and self.status.get("held"):
+            self.send("resume")
+        else:
+            self.send("hold")
+
+    def go_home(self):
+        speed = min(self.machine.max_velocity, 20.0)
+        self.send(f"jog 0 0 {speed:.6g} abs")
+
+    def set_pen_us(self):
+        try:
+            us = int(float(self.pen_us_var.get()))
+        except ValueError:
+            self.log("Pen µs must be a number (400..2600)")
+            return
+        self.send(f"pen {us}")
+
+    def jog_cord(self, left_dir, right_dir):
+        try:
+            mm = abs(float(self.cord_mm.get()))
+            if mm <= 0:
+                raise ValueError
+        except ValueError:
+            self.log("Cord jog distance must be a positive number (mm)")
+            return
+        speed = min(self.machine.max_velocity, 15.0)
+        self.send(f"cord {left_dir * mm:.6g} {right_dir * mm:.6g} {speed:.6g}")
+
     # ---- G-code ----
 
     def read_limits(self):
@@ -1544,7 +1664,29 @@ class App:
         if self.gcode_run is not run:
             return
         run.board = True
-        run.lines = [line.rstrip("\r") for line in self.gcode_text.get("1.0", "end-1c").split("\n")]
+        text = self.gcode_text.get("1.0", "end-1c")
+        if self.board == "esp32" and not self.x_only.get():
+            # Motion Protocol v1: compile to C1 Binary Cartesian batches (CRC32 + credit ACKs).
+            xy = tuple(self.status.get("xy", (0.0, 0.0))) if self.status else (0.0, 0.0)
+            pen_down = bool(self.status and self.status.get("pen") == "down")
+            try:
+                ops = ml.gcode_to_c1_ops(text, start_xy=xy, start_pen_down=pen_down)
+            except ValueError as err:
+                self._end_gcode(run, f"Not started: {err}")
+                return
+            run.c1 = True
+            run.batches = ml.batch_c1_ops(ops)
+            run.c1_total_ops = len(ops)
+            run.c1_acked_ops = 0
+            run.in_flight = {}
+            run.next = 0
+            run.state = "moving"
+            if not run.batches:
+                self._end_gcode(run, "Finished" + (" the test run" if run.test else ""))
+                return
+            self.send("stream begin", lambda m: self._c1_started(run, m))
+            return
+        run.lines = [line.rstrip("\r") for line in text.split("\n")]
         # The board ends the program at M2 or M30 and refuses lines after it, as G-code ignores them.
         if run.program.end_line:
             run.lines = run.lines[:run.program.end_line]
@@ -1556,6 +1698,50 @@ class App:
         run.state = "moving"
         begin = "gcode begin xonly" if self.x_only.get() else "gcode begin"
         self.send(begin, lambda m: self._board_started(run, m))
+
+    def _c1_started(self, run, m):
+        if self.gcode_run is not run:
+            return
+        if m.get("type") != "stream":
+            self._end_gcode(run, f"Not started: {m.get('message')}")
+            return
+        run.room = m["room"]
+        self._send_c1_batches(run)
+
+    def _send_c1_batches(self, run):
+        if self.gcode_run is not run or run.stopping or run.ended:
+            return
+        while (run.next < len(run.batches) and len(run.in_flight) < 2
+               and (not run.in_flight or run.room >= 160)):
+            seq = (run.next + 1) & 0xFFFF
+            is_last = run.next == len(run.batches) - 1
+            frame = ml.pack_c1_frame(seq, run.batches[run.next], end=is_last)
+            try:
+                self.link.send_binary(frame)
+            except (OSError, serial.SerialException) as error:
+                self.connection_lost(error)
+                return
+            run.in_flight[seq] = run.next + 1
+            run.next += 1
+            if is_last:
+                run.ended = True
+        self.gcode_progress.configure(
+            text=f"C1 stream: batch {run.next}/{len(run.batches)} ({run.c1_acked_ops}/{run.c1_total_ops} ops)")
+
+    def _c1_ack(self, m):
+        run = self.gcode_run
+        if not run or not run.c1:
+            return
+        seq = m.get("seq")
+        run.in_flight.pop(seq, None)
+        if "error" in m:
+            if not run.stopping:
+                self.log(f"C1 batch {seq}: {m['error']}")
+                self._fail_gcode(run, {"message": m["error"]})
+            return
+        run.room = m.get("room", run.room)
+        run.c1_acked_ops = m.get("ops", run.c1_acked_ops)
+        self._send_c1_batches(run)
 
     def _board_started(self, run, m):
         if self.gcode_run is not run:
@@ -1618,9 +1804,13 @@ class App:
     def _gcode_room(self, m):
         run = self.gcode_run
         if run and run.board:
-            if run.state == "moving" and "gcode_room" in m and not run.outstanding:
-                run.room = m["gcode_room"]
-                self._send_board_lines(run)
+            if run.state == "moving" and "gcode_room" in m:
+                if run.c1:
+                    run.room = m["gcode_room"]
+                    self._send_c1_batches(run)
+                elif not run.outstanding:
+                    run.room = m["gcode_room"]
+                    self._send_board_lines(run)
             return
         if run and run.state == "moving" and m.get("joined") and not run.ended:
             run.free = m["free_moves"]
@@ -1724,7 +1914,7 @@ class App:
 
 def main():
     parser = argparse.ArgumentParser(description="Stepper dashboard")
-    parser.add_argument("--port", help="serial port (default: find the Pico)")
+    parser.add_argument("--port", help="serial port or ws://motion.local/ws (default: auto USB)")
     parser.add_argument("--config", help="use this machine config file, not the one saved on the board")
     parser.add_argument("--scale", type=float, help="make the window bigger, e.g. 1.5")
     args = parser.parse_args()

@@ -61,6 +61,18 @@ struct MoveHistory {
     gcode::Move moves[kSize];
 };
 
+// Motion Protocol v1 — C1 Binary Cartesian record (16 bytes, little-endian).
+struct BinCartesianOp {
+    uint8_t op;     // 1: MoveAbs (G1), 2: RapidAbs (G0), 3: Pen (x!=0 down),
+                    // 4: Pause (x seconds), 5: SetOrigin (G92 x,y), 6: End
+    uint8_t flags;  // bit 0: has_feed
+    uint16_t pad;
+    float x;
+    float y;
+    float feed;     // mm/min when flags & 1
+};
+static_assert(sizeof(BinCartesianOp) == 16, "BinCartesianOp must be 16 bytes");
+
 class GcodeRunner : gcode::Output {
 public:
     static constexpr uint32_t kQueue = 512;     // moves and pauses, power of two
@@ -78,6 +90,8 @@ public:
                       bool stream = false);
     // One line: nullptr, "busy" (no room yet: send it again later), or the parser's error.
     const char* line(const char* text);
+    // Motion Protocol v1 C1 binary op: same "busy" / error contract as line().
+    const char* binary_cartesian(const BinCartesianOp& op);
     void end();     // program: no more lines, run out what's queued
     void cancel();  // program: drop what's queued. The caller stops the planner itself
     void reset();   // forget everything, without reporting an end. The caller stops the planner

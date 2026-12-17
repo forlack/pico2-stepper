@@ -51,15 +51,11 @@ public:
 
     // ---- Board ----
     virtual const char* name() const = 0;  // "esp32", "sim"
-    // A Grbl $ command for the board itself (the ESP32's $Sta/... WiFi settings). True if it
-    // is one: then reply holds a message for the sender (or ""), and error says if it failed.
-    virtual bool dollar(const char* text, char* reply, size_t size, bool& error) {
-        (void)text, (void)reply, (void)size, (void)error;
+    // Native WiFi JSON command ("", "ssid <S>", "password <P>", "rejoin", "stats", "reset").
+    // Writes a JSON object (no trailing newline) into `out` and returns true if supported.
+    virtual bool wifi_cmd(const char* args, char* out, size_t size) {
+        (void)args, (void)out, (void)size;
         return false;
-    }
-    // A line for $I about the board (WiFi state), or "".
-    virtual void info(char* out, size_t size) {
-        if (size) out[0] = 0;
     }
 };
 

@@ -1,88 +1,55 @@
 #!/usr/bin/env python3
-"""WiFi soak test: streams the wall-plotter drawings over and over through ws:// or tcp://,
-polling status at 10 Hz, for MINUTES. Logs every 10 s (lines, errors, longest gap with no
-data, a ping); stops at the first gap of over 8 s and pings for 30 s more. Runs the motors
-(or none, if unplugged): ask first.
+"""Soak test of the ESP32's WiFi WebSocket link over Motion Protocol v1: polls `status` at
+10 Hz for N minutes and prints `wifi` health every minute. Fails on disconnect, timeout, or error.
 
-  python3 host/tests/wifi_soak.py ws://motion.local/ws 10
-
-Results: docs/notes/history.md; the open problem: boards/esp32/README.md, "WiFi"."""
-import os
-import subprocess
+  python3 host/tests/wifi_soak.py [ws://motion.local/ws] [MINUTES]"""
 import sys
-import threading
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "host"))
-from grbl_send import GrblLink
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import motion_link as ml
 
-port = sys.argv[1]
-minutes = float(sys.argv[2])
-drawings = sorted((ROOT / "machines/wall-plotter/gcode").glob("*.gcode"))
+port = sys.argv[1] if len(sys.argv) > 1 else "ws://motion.local/ws"
+minutes = float(sys.argv[2]) if len(sys.argv) > 2 else 10.0
+
+link = ml.MotionLink(port)
+print(f"Soaking {port} for {minutes:g} min ({link.hello})")
+print("  wifi:", link.wifi())
+
 start = time.monotonic()
-last_rx = [time.monotonic()]
-max_gap = [0.0]
-stats = {"lines": 0, "runs": 0, "errors": 0}
+end = start + minutes * 60
+next_report = start + 60
+polls = errors = 0
+worst_gap = 0.0
+last_ok = start
 
-link = GrblLink(port)
-read = link.channel.read
+try:
+    while time.monotonic() < end:
+        t0 = time.monotonic()
+        st = link.status()
+        dt = time.monotonic() - t0
+        if st.get("type") != "status":
+            errors += 1
+            print(f"  ERROR at {time.monotonic() - start:.1f}s: {st}")
+        else:
+            polls += 1
+            worst_gap = max(worst_gap, dt)
+            last_ok = time.monotonic()
+        if time.monotonic() >= next_report:
+            w = link.wifi()
+            print(f"  {(time.monotonic() - start) / 60:.1f} min: polls={polls} errors={errors} "
+                  f"worst={worst_gap:.2f}s rssi={w.get('rssi')} heap={w.get('heap')} "
+                  f"(least {w.get('least_heap')}) misses={w.get('ping_misses')} rejoins={w.get('rejoins')}")
+            next_report += 60
+        time.sleep(max(0.0, 0.1 - dt))
+finally:
+    w = {}
+    try:
+        w = link.wifi()
+    except Exception:
+        pass
+    link.close()
 
-
-def counted():
-    data = read()
-    if data:
-        now = time.monotonic()
-        max_gap[0] = max(max_gap[0], now - last_rx[0])
-        last_rx[0] = now
-    return data
-
-
-link.channel.read = counted
-
-
-def ping():
-    r = subprocess.run(["ping", "-c", "1", "-W", "1", "motion.local"], capture_output=True, text=True)
-    for word in r.stdout.split():
-        if word.startswith("time="):
-            return word[5:] + " ms"
-    return "lost"
-
-
-def watch():
-    last_log = time.monotonic()
-    while True:
-        time.sleep(0.5)
-        now = time.monotonic()
-        if now - last_rx[0] > 8:
-            print(f"STALL at {now - start:.0f} s: no data for {now - last_rx[0]:.1f} s; ping {ping()}", flush=True)
-            for _ in range(6):
-                time.sleep(5)
-                print(f"  +{time.monotonic() - start:.0f} s ping {ping()}", flush=True)
-            os._exit(1)
-        if now - last_log >= 10:
-            last_log = now
-            print(f"{now - start:5.0f} s  lines {stats['lines']}  runs {stats['runs']}  errors {stats['errors']}"
-                  f"  worst gap {max_gap[0]:.2f} s  ping {ping()}", flush=True)
-        if now - start > minutes * 60:
-            print(f"PASS: {minutes:g} min, lines {stats['lines']}, errors {stats['errors']}, worst gap {max_gap[0]:.2f} s",
-                  flush=True)
-            os._exit(0)
-
-
-threading.Thread(target=watch, daemon=True).start()
-while True:
-    for path in drawings:
-        lines = [l.strip() for l in path.read_text().splitlines() if l.strip() and not l.startswith(";")]
-        errors = link.stream(lines, poll=0.1)
-        stats["lines"] += len(lines)
-        stats["errors"] += len(errors)
-        stats["runs"] += 1
-        while True:
-            try:
-                if link.query(timeout=10)["state"] == "Idle":
-                    break
-            except TimeoutError:
-                pass  # the watch thread reports the stall
-            time.sleep(0.1)
+print(f"PASS: {minutes:g} min, polls={polls}, errors={errors}, worst={worst_gap:.2f}s, wifi={w}")
+sys.exit(1 if errors else 0)

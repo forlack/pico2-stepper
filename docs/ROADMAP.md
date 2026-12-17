@@ -105,18 +105,30 @@ Decisions:
 - Build only what the wall plotter needs, but keep machine-specific code out of `web/lib/`
   and `core/`. The test of reuse is moving the egg-bot onto the web app.
 
-Order (agreed 2026-12-15): 1. wall-plotter kinematics and 2. the pen servo in `core/` (done,
-one cord and the servo checked on the ESP32), 3. Grbl-style streaming (done: checked on the
-ESP32 with `host/grbl_send.py`, 4 KB input buffer, feed hold), 4. WiFi and WebSocket on the ESP32
-(decided 2026-12-15: credentials stored on the board in NVS, set over USB with FluidNC's
-`$Sta/SSID=` / `$Sta/Password=`, with a copy in `~/.config/motion/` outside the repo so a
-script can send them again after an erase; never in the repo. Serial and WiFi input on core 0,
-parsing, planning and stepping on core 1, as FluidNC does; built 2026-12-15, see
-`boards/esp32/README.md`, "WiFi"), 5. `web/lib/sender`
-and a first studio (load G-code, preview, send), then image processing. Proposed, not yet
-decided by the user: new features ESP32-first; the Pico keeps what it has (it got the
+Order (agreed 2026-12-15, refined 2026-12-17):
+1. Wall-plotter kinematics in `core/` (**done**; left cord checked on ESP32).
+2. Pen servo in `core/` (**done**; checked on ESP32).
+3. ~~Grbl-style streaming~~ → **Retired (2026-12-17)** in favor of **Motion Protocol v1** (no external LightBurn/UGS dependency needed).
+4. WiFi and WebSocket on the ESP32 (**done**: NVS credentials via `wifi ssid`/`wifi password`, dual-core split with serial/WiFi on core 0 and motion on core 1, TX power capped at 9.5 dBm with 50 min zero-drop soak; see `boards/esp32/README.md`, "WiFi").
+5. **Phase 1 — Core firmware gaps & Motion Protocol v1 (done 2026-12-17):**
+   - A/B-benchmarked Grbl (A) vs Batched ASCII (B) vs **C1 Binary Cartesian** vs C2 Binary Motor Moves on real ESP32 WiFi (results: `docs/TESTS.md`). C1 tied C2 at ~930 seg/s (+28% over Grbl, 63× fewer RX frames, 9–25× fewer TX frames, 3.2× less CPU) while keeping files 2.1× smaller on straight lines and calibration-independent on the board.
+   - Replaced Grbl with unified **Motion Protocol v1** (`core/control/protocol.*`): JSON control/telemetry (`cord` raw per-cord jog, Cartesian `jog`, `hold`/`resume`, `pen up|down|<us>`, `zero`, `cfg`, `wifi`, `perf`, push `telemetry`) + C1 Binary Cartesian streaming (`0x02 'M'` + `seq` + `CRC32` + credit ACKs). Freed ~4.9 KB static DRAM.
+   - Upgraded `host/dashboard.py` with WiFi WebSocket (`ws://motion.local/ws`), C1 streaming, Hold/Resume, live XY/cord readout, raw cord jog, Go Home, and live pen µs test.
+6. **Phase 2 — `web/lib/sender` + Studio Shell (Calibrate, Preview, Run):**
+   - Direct browser connection over WebSocket (`ws://motion.local/ws`) and Web Serial using Motion Protocol v1 (no local bridge server required).
+   - **Calibration UI** for physical bring-up: individual cord jog (`cord`) + 1-click direction reverse, spool `rotation_distance` calibration from measured pull, live pen servo µs slider (`pen <us>`) + `move_time` tuning, wall anchor geometry + Zero Home (`zero`) + calibration patterns (cross/square).
+   - **Live Wall Preview** reusing `web/lib/kinematics/kinematics.js` (spools, strings, high-tension safe zone, bounding box, dry-run animation, and live gondola tracking from pushed `telemetry_status`) + C1 binary streaming.
+7. **Phase 3 — Image / SVG / Text studio (`web/lib/paths/`, `web/lib/gcode/`):**
+   - Port and modernize EggSpiralbot's `plotter.html` (tracing, fills, simplify, path ordering) and `hershey.js` stroke text into Studio's Design tab, compiling directly to C1 binary streams (and uploaded C1 flash jobs).
+8. **Future machines on this firmware:**
+   - **EggSpiralbot migration:** replace FluidNC on the EggSpiralbot ESP32 board (2× A4988 + pen servo — already supported by `core/` via config!) with this Motion Protocol v1 firmware and drive it from the same Web Studio.
+   - **Standalone uploaded C1 jobs:** store preprocessed C1 binary files on ESP32 flash (LittleFS) and play them back through the same decoder without a connected browser.
+   - **v2 Wall-plotter auto-homing:** crimp/magnet beads on the braided lines + Hall-effect or eyelet microswitches at each spool exit (`L_left` / `L_right` homing).
+
+Proposed, not yet decided: new features ESP32-first; the Pico keeps what it has (it got the
 kinematics, not the servo).
-Not built yet: cord tension and sag (the simulator models tension), homing, arcs.
+Not built yet: cord tension and sag in firmware (the JS simulator models tension), homing, arcs,
+and running stored jobs from flash (`$LocalFS/Run`).
 
 Principles (the user, 2026-12-15): don't just rebuild FluidNC. Stay compatible with Grbl
 senders, but prefer custom hooks that make it lighter, faster and easier to use

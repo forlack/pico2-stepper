@@ -120,6 +120,34 @@ void Parser::set_pen(bool down) {
     out_.pen(down);
 }
 
+void Parser::command_pen(bool down) {
+    if (s_.pen) set_pen(down);
+}
+
+Status Parser::command_pause(double seconds) {
+    if (seconds < 0) return fail("G4 needs either P (milliseconds) or S (seconds), 0 or more");
+    if (seconds > 3600) return fail("the longest pause is an hour");
+    out_.pause(seconds);
+    return Status::Ok;
+}
+
+Status Parser::move_xy(bool rapid, double x, double y, bool has_feed, double feed_mm_min) {
+    if (has_feed) {
+        if (!(feed_mm_min > 0)) return fail("F must be more than 0");
+        feed_ = real(feed_mm_min / 60);
+    }
+    relative_ = false;
+    motion_ = rapid ? 0 : 1;
+    const double values[kMaxAxes] = {x, y};
+    const bool has[kMaxAxes] = {true, s_.axes == 2};
+    return move(values, has);
+}
+
+void Parser::set_origin(double x, double y) {
+    offset_[0] = position_[0] - x;
+    if (s_.axes == 2) offset_[1] = position_[1] - y;
+}
+
 void Parser::set_position(const int64_t steps[], bool pen_down) {
     real motors[kMaxAxes];
     for (int i = 0; i < s_.axes; ++i) {

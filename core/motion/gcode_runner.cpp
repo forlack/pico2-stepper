@@ -75,6 +75,32 @@ const char* GcodeRunner::line(const char* text) {
     return nullptr;
 }
 
+const char* GcodeRunner::binary_cartesian(const BinCartesianOp& op) {
+    if (!active() || ending_) return "no stream is running: send stream begin";
+    if (room() < kLineRoom) return "busy";
+    ++lines_;
+    gcode::Status status = gcode::Status::Ok;
+    if (op.op == 1 || op.op == 2) {
+        status = parser_->move_xy(op.op == 2, op.x, op.y, (op.flags & 1) != 0, op.feed);
+    } else if (op.op == 3) {
+        parser_->command_pen(op.x != 0.0f);
+    } else if (op.op == 4) {
+        status = parser_->command_pause(op.x);
+    } else if (op.op == 5) {
+        parser_->set_origin(op.x, op.y);
+    } else if (op.op == 6) {
+        end();
+    } else {
+        return "unknown binary cartesian op";
+    }
+    if (overflow_) {
+        fail("a move made too many segments");
+        return error_;
+    }
+    if (status == gcode::Status::Error) return parser_->message();
+    return nullptr;
+}
+
 const char* GcodeRunner::jog(const char* text) {
     if (!streaming()) return "not streaming";
     if (!idle()) return "not idle";
@@ -141,7 +167,7 @@ bool GcodeRunner::idle() const {
 }
 
 bool GcodeRunner::hold() {
-    if (!streaming() || held_) return false;
+    if (!active() || held_) return false;
     held_ = true;
     resume_ = false;
     // Moves may still be running after their joined moves were ended (before a pause or a

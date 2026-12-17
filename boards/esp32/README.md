@@ -60,31 +60,32 @@ boot mode). The firmware and the dashboard both check this (`../../core/control/
   GPIO register writes (all four coils of a ULN2003 on GPIO 0-31 change at once), NVS for
   the saved config, and LEDC channel 0 for a pen servo (50 Hz, 14 bits; `[pen]` in the
   config, `pen up|down|US` in the terminal). `src/net.cpp`: every channel to a sender.
-- Core 1: the controller's main loop (commands, G-code, planning, every 1 ms) and the step
-  interrupt. Core 0 (`net.cpp`): USB serial (UART0, 115200), WiFi, a WebSocket at
-  `ws://<board>/ws` (the web app) and raw TCP on port 23 (UGS, EggSpiralbot's FluidNC
-  bridge), passed to and from core 1 through two FreeRTOS stream buffers. Every channel
-  carries the same bytes (Grbl, or the dashboard's JSON); output goes to all of them, so use
-  one sender at a time.
+- Core 1: the controller's main loop (Motion Protocol v1 JSON control/telemetry, C1 binary
+  Cartesian batches, planning, every 1 ms) and the step interrupt. Core 0 (`net.cpp`): USB
+  serial (UART0, 115200), WiFi, and WebSocket at `ws://<board>/ws`, passed to and from core 1
+  through two FreeRTOS stream buffers. Every channel carries the same Motion Protocol v1 stream
+  (JSON lines + C1 binary frames); output goes to all clients.
 - The planner is built with room for 3 axes and 256 planned moves (about 64 KB of RAM); the
-  Pico's has 4 and 512. The controller is about 124 KB in all, and WiFi leaves about 55 KB of
-  heap free (the lowest seen while streaming: 26 KB). Check with `$Net`.
-- 240 MHz (`sdkconfig.defaults`; ESP-IDF's default is 160). The app is about 890 KB, so the
+  Pico's has 4 and 512. Static DRAM is ~166 KB, leaving ~52 KB of heap free with WiFi running.
+  Check with `wifi`.
+- 240 MHz (`sdkconfig.defaults`; ESP-IDF's default is 160). The app is about 893 KB, so the
   partition table is the 1.5 MB single-app one.
 
 ## WiFi
 
 - `python3 host/wifi_setup.py` sends the network from `~/.config/motion/wifi` (two lines,
-  `ssid=...` and `password=...`, made outside the repo) over USB as `$Sta/SSID=` and
-  `$Sta/Password=`, and prints the addresses once the board joins. The board keeps them in
-  NVS (as plain text: no flash encryption), joins at every start, and again after a dropout.
+  `ssid=...` and `password=...`, made outside the repo) over USB as `wifi ssid` and
+  `wifi password`, and prints the addresses once the board joins. The board keeps them in
+  NVS (as plain text: no flash encryption), joins at every start, and rejoins after dropouts.
 - The board answers to `motion.local` (mDNS). `http://motion.local/` says how to connect.
-- `python3 host/grbl_send.py FILE --port ws://motion.local/ws` (or `tcp://motion.local:23`)
-  streams over WiFi. Replies took about 5 ms over USB, 11 ms over TCP and 18 ms over the
-  WebSocket (2026-12-15).
-- `$Net`: signal, channel width, TX power, heap, clients, missed router pings, rejoins, WiFi
-  restarts. `$Net/Rejoin` joins again. The board pings its router every 2 s; every 3 misses it
-  joins again, and after 3 failed rejoins or 20 s disconnected it restarts WiFi.
+- `python3 host/dashboard.py --port ws://motion.local/ws` connects the dashboard directly over
+  WiFi (or pick `ws://motion.local/ws` from the top dropdown).
+- `python3 host/send.py FILE --port ws://motion.local/ws` compiles G-code to C1 Binary Cartesian
+  frames (CRC32 + credit ACKs) and streams over WiFi or USB.
+- `wifi` returns JSON health (signal, channel width, TX power, heap, clients, missed router
+  pings, rejoins, WiFi restarts). `wifi rejoin` joins again; `wifi stats` / `wifi reset` report
+  WebSocket frame/byte counters. The board pings its router every 2 s; every 3 misses it joins
+  again, and after 3 failed rejoins or 20 s disconnected it restarts WiFi.
 - **TX power and 3.3 V decoupling:** the firmware uses 20 MHz (`WIFI_BW_HT20`), `WIFI_PS_NONE`,
   strongest-AP scanning, and caps TX power with `esp_wifi_set_max_tx_power(44)` (snaps to
   9.5 dBm on the ESP32). On two CH340 ESP32-DevKitC boards, ESP-IDF's default 20 dBm (and

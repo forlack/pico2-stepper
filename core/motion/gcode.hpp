@@ -77,6 +77,11 @@ public:
     Parser(const Settings& settings, Output& out);
     // One line. Error leaves the state as it was, except as gcode.py does (F still counts).
     Status line(const char* text);
+    // Direct binary entry points (no ASCII parsing): run the exact same kinematics & move math.
+    Status move_xy(bool rapid, double x, double y, bool has_feed, double feed_mm_min);
+    void command_pen(bool down);
+    Status command_pause(double seconds);
+    void set_origin(double x, double y);
     const char* message() const { return message_; }  // after Error
     int skipped() const { return skipped_; }             // x_only: lines with something left out
     int too_short() const { return too_short_; }         // moves under a microstep

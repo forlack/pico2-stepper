@@ -2,7 +2,7 @@
 set(CORE ${CMAKE_CURRENT_LIST_DIR}/../../../core)
 idf_component_register(
     SRCS "main.cpp" "net.cpp"
-         "${CORE}/control/controller.cpp" "${CORE}/control/timer_stepper.cpp" "${CORE}/control/grbl.cpp"
+         "${CORE}/control/controller.cpp" "${CORE}/control/timer_stepper.cpp" "${CORE}/control/protocol.cpp"
          "${CORE}/motion/gcode.cpp" "${CORE}/motion/gcode_runner.cpp" "${CORE}/motion/multi_axis.cpp"
          "${CORE}/motion/path.cpp" "${CORE}/motion/a2_packer.cpp" "${CORE}/motion/wall_plotter.cpp"
          "${CORE}/machine/machine.cpp" "${CORE}/machine/saved_config.cpp"

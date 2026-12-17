@@ -174,10 +174,9 @@ public:
     }
     void write(const char* text, size_t length) override { net::write(text, length); }
     const char* name() const override { return "esp32"; }
-    bool dollar(const char* text, char* reply, size_t size, bool& error) override {
-        return net::dollar(text, reply, size, error);
+    bool wifi_cmd(const char* args, char* out, size_t size) override {
+        return net::wifi_cmd(args, out, size);
     }
-    void info(char* out, size_t size) override { net::info(out, size); }
 
 private:
     gptimer_handle_t timer_ = nullptr;

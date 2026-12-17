@@ -1,14 +1,10 @@
 #pragma once
-// The serial commands of a board without PIO: the same protocol as the Pico firmware
-// (boards/pico/README.md, "Terminal"), so the dashboard works with either. One text command per
-// line in, one JSON object per line out. It also speaks Grbl 1.1 to G-code senders (grbl.hpp,
-// grbl.cpp), and tells the two apart by what they send. Plain C++ on top of Platform, used by the ESP32
-// firmware (boards/esp32/) and the PC simulator (sim/).
+// Motion Protocol v1 controller for timer-driven boards (ESP32 and PC simulator):
+// unified JSON control/telemetry + C1 Binary Cartesian streaming (protocol.hpp, protocol.cpp).
 //
-// The board starts with the config saved in its storage, or with no machine until the
-// dashboard sends one (`axes`). A config with a pen drives a servo (Platform::servo_*):
-// `pen up|down|US`, pen changes in G-code, and Stop, Abort and a lost host lift it. Not here: the Pico's benchmark commands (bench, spin,
-// profile, batch_steps) and its default-pin shortcuts (driver, xy).
+// Keeps all Pico-compatible JSON commands so host/dashboard.py works with both Pico and ESP32,
+// plus native commands for calibration and WiFi (`cord`, `jog`, `hold`, `resume`, `stream`,
+// `telemetry`, `wifi`, `perf`). Plain C++ on top of Platform.
 #include <cstdint>
 
 #include "gcode_runner.hpp"
@@ -18,16 +14,15 @@
 
 class Controller {
 public:
-    static constexpr uint64_t kHostTimeoutUs = 1000000;  // joined moves stop without commands
+    static constexpr uint64_t kHostTimeoutUs = 1000000;  // raw `join` moves stop without commands
 
     Controller(Platform& p, const gcode::Limits& limits) : p_(p), stepper_(p), limits_(limits) {}
 
-    void start();  // once: loads the saved config
-    void poll();   // often: reads serial, runs commands, plans, reports
+    void start();  // once: loads the saved config and emits hello
+    void poll();   // often: reads input, runs commands, drains C1 batches, plans, reports
     void on_timer() { stepper_.on_timer(); }  // from the platform's timer interrupt
-    bool grbl_mode() const { return mode_ == Mode::Grbl; }
 
-    void handle(char* line);  // one command (the PC tests call this directly)
+    void handle(char* line);  // one text command (the PC tests call this directly)
     TimerStepper& stepper() { return stepper_; }
 
 private:
@@ -47,10 +42,7 @@ private:
         void steps_made(uint64_t counts[2]) override;
         void keep_fed() override;
     };
-    enum class Mode { Grbl, Json };
-    // Grbl lines waiting for room. $I reports kRxBuffer: a sender counting to it never fills
-    // the last kRxReserve bytes, so poll() always keeps reading and !, ~ and ? act at once.
-    static constexpr uint32_t kRxBuffer = 4096, kRxReserve = 512, kFifo = kRxBuffer + kRxReserve;
+    enum class RunKind : uint8_t { None, Gcode, Stream, Jog };
 
     void out(const char* format, ...);
     void reply(const char* error);
@@ -61,30 +53,39 @@ private:
     int sign(int axis) const { return wiring_.axis[axis].rev ? -1 : 1; }
     const char* apply(const Machine& m);
     const char* set_param(const char* name, const char* text);
+    void feed_char(unsigned char c);
+    bool stepper_finished();
     void handle_axes();
     void handle_cfg();
     void handle_joined(bool moves);
     void handle_gcode();
     void handle_pen(const char* what);
-    // Grbl (grbl.cpp)
-    void to_grbl();
-    void to_json();
-    void grbl_char(unsigned char c);
-    void grbl_realtime(unsigned char c);
-    bool fifo_push(const char* line);
-    uint32_t fifo_free() const;
-    void grbl_lines();
-    bool stepper_finished();
-    // Time for parsing Grbl lines in one poll, so the planner and step rings get their turn.
+    // Motion Protocol v1 (protocol.cpp)
     static constexpr uint32_t kLineBudgetUs = 1000;
-    bool grbl_line(const char* text);    // false: no room yet, try it again
-    bool grbl_dollar(const char* text);  // the same
-    const char* grbl_stream();           // starts the stream if it isn't running
-    void grbl_ok();
-    void grbl_error(const char* message);
-    void grbl_banner();
-    void grbl_status();
-    void grbl_settings();
+    static constexpr uint32_t kBinMaxPayload = 1536;
+    static constexpr uint32_t kBinSlots = 3;
+    struct BinFrame {
+        uint8_t kind = 0, flags = 0;
+        uint16_t seq = 0, len = 0, offset = 0;
+        uint8_t data[kBinMaxPayload];
+    };
+    bool bin_full() const { return bin_tail_ - bin_head_ >= kBinSlots; }
+    void bin_reset();
+    void bin_byte(unsigned char c);
+    void bin_drain();
+    const char* ensure_stream();
+    void handle_stream();
+    void handle_hold();
+    void handle_resume();
+    void handle_cord();
+    void handle_jog();
+    void handle_telemetry();
+    void handle_perf();
+    void handle_wifi(const char* args);
+    void current_xy(const TimerStatus& s, double xy[2], double cords[2]) const;
+    const char* state_name(const TimerStatus& s) const;
+    void poll_telemetry();
+
     void set_pen(bool down);  // nothing without a pen
     const char* pen_name() const;
     const char* single_move(int32_t steps, double accel);
@@ -98,6 +99,7 @@ private:
     uint32_t pen_us_ = 0;  // the pulse width now, 0: no pen
     Joined joined_;
     GcodeRunner runner_;
+    MoveHistory history_;  // for feed hold / resume
     saved_config::Upload upload_;
     uint8_t record_[saved_config::kRecordSize];
 
@@ -106,20 +108,29 @@ private:
     uint32_t queue_us_ = 20000;
     int64_t planned_steps_ = 0;
     double joined_weight_ = 1;  // the Y weight from join begin, for the config's caps
+    bool raw_join_ = false;     // true only for legacy PC-streamed `join` moves (host timeout)
+    RunKind run_kind_ = RunKind::None;
 
     char line_[256];
     size_t length_ = 0;
     bool overflow_ = false;
     uint64_t last_command_ = 0;
-    // $Perf: parsing Grbl lines (less the keep_fed() refills inside it)
+
+    // Performance counters (reported & reset by `perf`)
     uint64_t perf_parse_us_ = 0, perf_line_max_us_ = 0, fed_us_ = 0;
     uint32_t perf_lines_ = 0, perf_pushed_ = 0;
 
-    Mode mode_ = Mode::Grbl;
-    MoveHistory history_;  // for a feed hold
-    char grbl_line_[256];
-    size_t grbl_length_ = 0;
-    bool grbl_overflow_ = false;
-    char fifo_[kFifo];
-    uint32_t fifo_head_ = 0, fifo_tail_ = 0;
+    // Push telemetry (0: off)
+    uint8_t telemetry_hz_ = 0;
+    uint64_t last_telemetry_us_ = 0;
+    const char* last_state_ = nullptr;
+
+    // C1 Binary Cartesian receiver
+    BinFrame bin_queue_[kBinSlots];
+    uint32_t bin_head_ = 0, bin_tail_ = 0;
+    uint8_t bin_rx_state_ = 0;
+    uint16_t bin_rx_pos_ = 0;
+    uint8_t bin_rx_hdr_[8] = {};
+    uint8_t bin_rx_crc_[4] = {};
+    uint16_t stream_seq_ = 0;
 };

@@ -19,7 +19,7 @@ g++ -std=c++17 -O2 -ffp-contract=off -Wall -Wextra -I$core/motion tests/gcode_cl
 g++ -std=c++17 -O2 -ffp-contract=off -Wall -Wextra -I$core/machine -I$core/motion tests/gcode_runner_test.cpp $core/motion/gcode_runner.cpp $core/motion/gcode.cpp $core/motion/wall_plotter.cpp $core/machine/machine.cpp -o build-test/gcode_runner_test
 # The simulated ESP32, built as the ESP32 is (3 axes, 256 planned moves): tests/sim_test.py
 g++ -std=c++17 -O2 -ffp-contract=off -Wall -Wextra -DMOTION_AXES=3 -DMOTION_QUEUE=256 -I$core/machine -I$core/motion -I$core/control sim/sim_board.cpp \
-    $core/control/controller.cpp $core/control/timer_stepper.cpp $core/control/grbl.cpp $core/motion/*.cpp $core/machine/machine.cpp $core/machine/saved_config.cpp -o build-test/sim_board
+    $core/control/controller.cpp $core/control/timer_stepper.cpp $core/control/protocol.cpp $core/motion/*.cpp $core/machine/machine.cpp $core/machine/saved_config.cpp -o build-test/sim_board
 ./build-test/machine_test
 ./build-test/gcode_runner_test
 ./build-test/kinematics_test

@@ -147,7 +147,7 @@
   `commit_us` (100 ms; `set commit_us`) of packets in a 256-packet ring per axis, so a slow
   G-code parse can't run them dry; Stop and feed hold brake after it, and can take back
   anything not yet there. The G-code runner calls `keep_fed()` (a `poll()`) about every
-  millisecond while a long line's pieces are queued, Grbl lines get 1 ms of parsing per
+  millisecond while a long line's pieces are queued, C1 binary batches get 1 ms of draining per
   loop, and if the rings run dry anyway the runner stops with "the motors ran out of steps
   (underrun)" instead of carrying on. The timer
   interrupt makes each step at its time (`when + period * k`), arms the next, and moves to

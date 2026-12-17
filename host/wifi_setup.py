@@ -5,15 +5,14 @@ addresses to use. The password is never printed.
 
   python3 host/wifi_setup.py [--port /dev/ttyUSB0] [--file ~/.config/motion/wifi]
 
-The board keeps them (NVS), joins on every start, and joins again after a dropout. `$I`
-shows the WiFi state."""
+The board keeps them in NVS, joins on every start, and rejoins after dropouts."""
 import argparse
 import sys
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from grbl_send import GrblLink, find_port
+import motion_link as ml
 
 CONFIG = Path.home() / ".config" / "motion" / "wifi"
 
@@ -35,29 +34,27 @@ def main():
     parser.add_argument("--file", type=Path, default=CONFIG)
     args = parser.parse_args()
     ssid, password = read_credentials(args.file.expanduser())
-    link = GrblLink(args.port or find_port())
-    for setting, value in (("$Sta/SSID", ssid), ("$Sta/Password", password)):
-        # Only the setting's name and the reply code are ever shown: an old firmware would
-        # echo the whole line ("... isn't supported"), password included.
-        try:
-            reply, _ = link.command(f"{setting}={value}")
-        except TimeoutError:
-            sys.exit(f"{setting}: no reply from the board")
-        if reply != "ok":
-            sys.exit(f"{setting}: {reply} (is this firmware older than WiFi support?)")
-    print(f"Sent the network {ssid!r}; waiting for the board to join...")
-    end = time.monotonic() + 30
-    while time.monotonic() < end:
-        _, before = link.command("$I")
-        wifi = [line for line in before if line.startswith("[MSG:WiFi")]
-        if wifi and "joined" in wifi[0]:
-            print(wifi[0][5:-1])
-            link.close()
-            return 0
-        time.sleep(1)
-    print(f"Not joined after 30 s: {wifi[0][5:-1] if wifi else 'no WiFi report'}")
-    link.close()
-    return 1
+    link = ml.MotionLink(args.port or ml.find_port())
+    try:
+        for cmd, label in ((f"wifi ssid {ssid}", "wifi ssid"), (f"wifi password {password}", "wifi password")):
+            res = link.command(cmd)
+            if res.get("type") != "ok":
+                sys.exit(f"{label} failed: {res.get('message', res)}")
+        print(f"Sent network {ssid!r}; waiting for the board to join...")
+        end = time.monotonic() + 30
+        info = {}
+        while time.monotonic() < end:
+            info = link.wifi()
+            if info.get("joined"):
+                print(f"Joined {info['ssid']} ({info['rssi']} dBm, ch {info['channel']}): "
+                      f"ws://{info['ip']}/ws  or  ws://{info['host']}/ws")
+                return 0
+            time.sleep(1)
+        print(f"Not joined after 30 s: {info}")
+        return 1
+    finally:
+        link.close()
+    return 0
 
 
 if __name__ == "__main__":
